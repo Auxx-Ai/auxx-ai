@@ -21,7 +21,7 @@ import { useOrgChannel, useRecordChannels } from '~/realtime/hooks'
 import { api } from '~/trpc/react'
 import { fieldValueFetchQueue } from '../store/field-value-fetch-queue'
 import { parseFieldValueKey, useFieldValueStore } from '../store/field-value-store'
-import { getRecordStoreState, useRecordStore } from '../store/record-store'
+import { getRecordStoreState, type RecordMeta, useRecordStore } from '../store/record-store'
 import { useResourceStore } from '../store/resource-store'
 
 /**
@@ -192,10 +192,11 @@ export function useResourceSync() {
 
   // Store actions (selectors to avoid re-renders)
   const setValues = useFieldValueStore((s) => s.setValues)
-  const setAiState = useFieldValueStore((s) => s.setAiState)
+  const setAiStatesBatch = useFieldValueStore((s) => s.setAiStatesBatch)
   const invalidateResource = useFieldValueStore((s) => s.invalidateResource)
   const setRecords = useRecordStore((s) => s.setRecords)
   const updateRecord = useRecordStore((s) => s.updateRecord)
+  const updateRecordsBatch = useRecordStore((s) => s.updateRecordsBatch)
   const removeRecord = useRecordStore((s) => s.removeRecord)
   const invalidateLists = useRecordStore((s) => s.invalidateLists)
 
@@ -265,30 +266,40 @@ export function useResourceSync() {
         utils.record.getByIds
           .fetch({ items: catchUpIds.slice(i, i + CATCH_UP_RECORD_CAP) }, { staleTime: 0 })
           .then((data) => {
+            const batch: Array<{
+              entityDefinitionId: string
+              id: string
+              updates: Partial<RecordMeta>
+            }> = []
             for (const item of Object.values(data ?? {})) {
               const entityDefinitionId = defByInstanceId.get(item.id)
               if (!entityDefinitionId) continue
-              updateRecord(entityDefinitionId, item.id, {
-                displayName: item.displayName,
-                secondaryInfo: item.secondaryInfo,
-                avatarUrl: item.avatarUrl,
-                // A missed grant/revoke changes the row-effective rung, not the
-                // row (plan v3/03 §5.2) — so the catch-up must carry `_access`
-                // or a member whose share was revoked keeps the edit affordance
-                // until the row is evicted.
-                _access: item._access,
-                // Same lane, same reason: a missed open/close frame would
-                // otherwise leave the lock showing the wrong state.
-                edit: item.edit,
+              batch.push({
+                entityDefinitionId,
+                id: item.id,
+                updates: {
+                  displayName: item.displayName,
+                  secondaryInfo: item.secondaryInfo,
+                  avatarUrl: item.avatarUrl,
+                  // A missed grant/revoke changes the row-effective rung, not the
+                  // row (plan v3/03 §5.2) — so the catch-up must carry `_access`
+                  // or a member whose share was revoked keeps the edit affordance
+                  // until the row is evicted.
+                  _access: item._access,
+                  // Same lane, same reason: a missed open/close frame would
+                  // otherwise leave the lock showing the wrong state.
+                  edit: item.edit,
+                },
               })
             }
+            if (batch.length > 0) updateRecordsBatch(batch)
           })
           .catch(() => {
             /* best-effort; the next subscribe or refresh retries */
           })
       }
     },
-    [invalidateLists, updateRecord, utils]
+    [invalidateLists, updateRecordsBatch, utils]
   )
 
   /**
@@ -371,17 +382,27 @@ export function useResourceSync() {
             { staleTime: 0 }
           )
           .then((result) => {
+            const batch: Array<{
+              entityDefinitionId: string
+              id: string
+              updates: Partial<RecordMeta>
+            }> = []
             for (const item of Object.values(result ?? {})) {
-              updateRecord(entityDefinitionId, item.id, {
-                displayName: item.displayName,
-                secondaryInfo: item.secondaryInfo,
-                avatarUrl: item.avatarUrl,
-                // Same reason as `runCatchUp`: the row-effective rung may have
-                // moved with the write, and only `_access` carries it.
-                _access: item._access,
-                edit: item.edit,
+              batch.push({
+                entityDefinitionId,
+                id: item.id,
+                updates: {
+                  displayName: item.displayName,
+                  secondaryInfo: item.secondaryInfo,
+                  avatarUrl: item.avatarUrl,
+                  // Same reason as `runCatchUp`: the row-effective rung may have
+                  // moved with the write, and only `_access` carries it.
+                  _access: item._access,
+                  edit: item.edit,
+                },
               })
             }
+            if (batch.length > 0) updateRecordsBatch(batch)
           })
           .catch(() => {
             /* best-effort; the next frame or subscribe catch-up retries */
@@ -392,7 +413,7 @@ export function useResourceSync() {
       const requests = cachedValueRequestsForEntries(entityDefinitionId, entries)
       if (requests.length > 0) fieldValueFetchQueue.refetch(requests)
     },
-    [scheduleListInvalidate, updateRecord, utils]
+    [scheduleListInvalidate, updateRecordsBatch, utils]
   )
 
   // Merge fieldValues:updated into the store. An entry with `value` present
@@ -407,13 +428,16 @@ export function useResourceSync() {
       }>
       if (valueEntries.length > 0) setValues(valueEntries)
 
-      for (const entry of data.entries) {
-        if (entry.aiStatus !== undefined) {
-          setAiState(entry.key, entry.aiStatus, entry.aiMetadata ?? null)
-        }
-      }
+      const aiEntries = data.entries
+        .filter((e) => e.aiStatus !== undefined)
+        .map((e) => ({
+          key: e.key,
+          status: e.aiStatus!,
+          metadata: e.aiMetadata ?? null,
+        }))
+      if (aiEntries.length > 0) setAiStatesBatch(aiEntries)
     },
-    [setValues, setAiState]
+    [setValues, setAiStatesBatch]
   )
 
   const handleRecordCreated = useCallback(

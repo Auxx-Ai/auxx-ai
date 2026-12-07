@@ -35,7 +35,7 @@ interface UseFieldValueSyncerOptions {
   /** Whether syncing is enabled */
   enabled?: boolean
 
-  /** Debounce delay in ms (default: 150) */
+  /** Debounce delay in ms (default: 0 — fieldValueFetchQueue already debounces by 50ms) */
   debounceMs?: number
 }
 
@@ -71,7 +71,7 @@ export function useFieldValueSyncer(options: UseFieldValueSyncerOptions): Syncer
     columnVisibility,
     resourceFieldIds,
     enabled = true,
-    debounceMs = 150,
+    debounceMs = 0,
   } = options
 
   // Canonicalize prefixes once — store keys and the fetch queue must only ever
@@ -96,13 +96,11 @@ export function useFieldValueSyncer(options: UseFieldValueSyncerOptions): Syncer
       })
   }, [resourceFieldIds, columnVisibility, prefixEpoch])
 
-  // Debounced queue trigger - delegates to shared fetch queue
+  // Queue trigger - delegates to shared fetch queue (which already debounces by 50ms)
   useEffect(() => {
     if (!enabled || visibleFieldRefs.length === 0 || recordIds.length === 0) return
 
-    if (pendingRef.current) clearTimeout(pendingRef.current)
-
-    pendingRef.current = setTimeout(() => {
+    const flush = () => {
       // Build all (recordId, fieldRef) combinations and queue them
       const requests: Array<{ recordId: RecordId; fieldRef: FieldReference }> = []
       for (const recordId of recordIds) {
@@ -111,7 +109,16 @@ export function useFieldValueSyncer(options: UseFieldValueSyncerOptions): Syncer
         }
       }
       fieldValueFetchQueue.queueFetchBatch(requests)
-    }, debounceMs)
+    }
+
+    if (pendingRef.current) clearTimeout(pendingRef.current)
+
+    if (debounceMs <= 0) {
+      flush()
+      return
+    }
+
+    pendingRef.current = setTimeout(flush, debounceMs)
 
     return () => {
       if (pendingRef.current) clearTimeout(pendingRef.current)

@@ -3689,32 +3689,43 @@ async function writeValuesForEntityUnguarded(
       fieldTypes
     )
 
+    // NAME decomposition bookkeeping (plans/field-values/name-field-writes.md
+    // §4b). A NAME entry never writes its own key — `setValueWithBuiltIn` fans
+    // it out to the two part fields — so this op needs the part ids three times
+    // over: to widen the guard pre-read below so part writes hit
+    // `preloadedSetRows`, for the collision order below, and for the
+    // stale-snapshot invalidation in the loop's `finally`. An unlinked NAME
+    // field resolves to `null` here and behaves exactly like any other field.
+    const namePartsByFieldId = new Map<string, NameParts>()
+    for (const v of customs) {
+      const f = ctx.fieldCache.get(v.fieldId) ?? fieldMap.get(v.fieldId)
+      const parts = f ? readNameParts(f) : null
+      if (parts) namePartsByFieldId.set(v.fieldId, parts)
+    }
+
     // Batched guard pre-read (query-reduction §3B): every pair this record
     // write touches in ONE SELECT, instead of one per field inside
     // `setValueWithBuiltIn`. A bulk caller hands its op-wide batch down via
     // `preloadedSetRows`; a failed load (`null`) falls back to the per-field
     // behavior — same "couldn't look = assume changed" contract as the
     // individual loader.
-    const setRows =
-      preloadedSetRows ??
-      (await batchLoadExistingSetRows(
-        { db: ctx.db, organizationId: ctx.organizationId },
-        [entityInstanceId],
-        customs.map((c) => c.fieldId)
-      )) ??
-      undefined
-
-    // NAME decomposition bookkeeping (plans/field-values/name-field-writes.md
-    // §4b). A NAME entry never writes its own key — `setValueWithBuiltIn` fans
-    // it out to the two part fields — so this op needs the part ids twice
-    // over: for the collision order below, and for the stale-snapshot
-    // invalidation in the loop's `finally`. An unlinked NAME field resolves to
-    // `null` here and behaves exactly like any other field.
-    const namePartsByFieldId = new Map<string, NameParts>()
-    for (const v of customs) {
-      const f = ctx.fieldCache.get(v.fieldId) ?? fieldMap.get(v.fieldId)
-      const parts = f ? readNameParts(f) : null
-      if (parts) namePartsByFieldId.set(v.fieldId, parts)
+    let setRows = preloadedSetRows
+    if (!setRows) {
+      const preloadFieldIds = new Set<string>()
+      for (const c of customs) {
+        preloadFieldIds.add(c.fieldId)
+        const parts = namePartsByFieldId.get(c.fieldId)
+        if (parts) {
+          preloadFieldIds.add(parts.firstNameFieldId)
+          preloadFieldIds.add(parts.lastNameFieldId)
+        }
+      }
+      setRows =
+        (await batchLoadExistingSetRows(
+          { db: ctx.db, organizationId: ctx.organizationId },
+          [entityInstanceId],
+          Array.from(preloadFieldIds)
+        )) ?? undefined
     }
 
     // Deterministic advisory-lock acquisition order: under an ambient
@@ -4000,18 +4011,6 @@ async function setBulkValuesUnguarded(
     }
   }
 
-  // Batch capture old relationship values (1 query per relationship field)
-  const oldRelatedIdsMap = new Map<string, Map<string, string[]>>() // fieldId → (entityId → oldIds[])
-
-  for (const rf of relationshipFields) {
-    const oldIds = await batchGetExistingRelatedIds(
-      { db: ctx.db, organizationId: ctx.organizationId },
-      entityInstanceIds,
-      rf.fieldId
-    )
-    oldRelatedIdsMap.set(rf.fieldId, oldIds)
-  }
-
   // Pre-capture pre-write typed values for every (entityId, customFieldId)
   // we're about to touch. Required for the post-hook dispatch below so each
   // emitted event carries an accurate `oldValue`/`oldDisplay`. Gated on
@@ -4032,12 +4031,13 @@ async function setBulkValuesUnguarded(
   void anyFieldTypeHasHooks
 
   // One raw batch pre-read for the WHOLE bulk op (query-reduction §3B). It
-  // feeds every pair's D-6 guard via `preloadedSetRows` below AND — converted
-  // once — the typed old-values map the field-change dispatch needs; these
-  // same rows used to be fetched twice (N×M per-pair guard SELECTs plus the
-  // typed batch). A failed batch (`null`) degrades the guards to their
-  // per-pair loads and the typed map to its own throwing fetch, preserving
-  // both paths' failure semantics.
+  // feeds every pair's D-6 guard via `preloadedSetRows` below, the typed
+  // old-values map the field-change dispatch needs, AND the old relationship
+  // IDs for inverse sync — avoiding separate per-field `batchGetExistingRelatedIds`
+  // queries on the exact same `FieldValue` rows. A failed batch (`null`)
+  // degrades the guards to their per-pair loads, the typed map to its own
+  // throwing fetch, and relationship old-IDs to `batchGetExistingRelatedIds`,
+  // preserving every path's failure semantics.
   const bulkSetRows =
     customFieldIds.length > 0
       ? await batchLoadExistingSetRows(
@@ -4046,6 +4046,36 @@ async function setBulkValuesUnguarded(
           customFieldIds
         )
       : null
+
+  // Derive old relationship values from `bulkSetRows` (zero extra queries when
+  // the batch pre-read succeeded; falls back to `batchGetExistingRelatedIds` if
+  // `bulkSetRows` failed or a relationship field wasn't in `customFieldIds`).
+  const oldRelatedIdsMap = new Map<string, Map<string, string[]>>() // fieldId → (entityId → oldIds[])
+  const customFieldIdSet = new Set(customFieldIds)
+
+  for (const rf of relationshipFields) {
+    if (bulkSetRows && customFieldIdSet.has(rf.fieldId)) {
+      const oldIds = new Map<string, string[]>()
+      for (const entityId of entityInstanceIds) {
+        const rows = bulkSetRows.get(setRowsKey(entityId, rf.fieldId)) ?? []
+        const relatedIds: string[] = []
+        for (const row of rows) {
+          if (row.relatedEntityId) {
+            relatedIds.push(row.relatedEntityId)
+          }
+        }
+        oldIds.set(entityId, relatedIds)
+      }
+      oldRelatedIdsMap.set(rf.fieldId, oldIds)
+    } else {
+      const oldIds = await batchGetExistingRelatedIds(
+        { db: ctx.db, organizationId: ctx.organizationId },
+        entityInstanceIds,
+        rf.fieldId
+      )
+      oldRelatedIdsMap.set(rf.fieldId, oldIds)
+    }
+  }
 
   const oldValuesMap = willDispatchFieldChange
     ? bulkSetRows
@@ -4095,43 +4125,63 @@ async function setBulkValuesUnguarded(
     results.push(...chunkResults)
   }
 
-  // One batched D-7 watermark stamp for every record with a real change
-  // (query-reduction plan §3C) — the per-record stamps were suppressed
-  // above. No-op and rejected records are excluded: a pure no-op must not
-  // re-dirty the dedup watermark.
-  const changedStampIds: string[] = []
+  // Batched derived-column flush (D-7 watermark stamp + activity touch +
+  // searchText corpus recompute). Per-record flushes were suppressed above.
+  // Partition into intersection (1 combined UPDATE via `flushInstancesDerived`
+  // with `refreshSearchText: true`) plus any disjoint stamp-only or
+  // searchText-only remainders. Runs BEFORE the inverse-sync loop: the rows are
+  // committed at this point, and a throwing sync must not leave every record's
+  // corpus stale. No-op and rejected records are excluded from stamping; failed
+  // fields still count for searchText (their rows may have committed before
+  // derived work threw).
+  const changedStampSet = new Set<string>()
+  const searchTextSet = new Set<string>()
   for (let i = 0; i < results.length; i++) {
     const result = results[i]
     if (result?.status !== 'fulfilled') continue
-    if (result.value.some((r) => r.changed)) changedStampIds.push(entityInstanceIds[i]!)
+    const id = entityInstanceIds[i]!
+    if (result.value.some((r) => r.changed)) changedStampSet.add(id)
+    if (result.value.some((r) => fieldFeedsSearchText(ctx, r))) searchTextSet.add(id)
   }
-  await flushInstancesDerived(ctx.db, ctx.organizationId, changedStampIds, {
-    stampUpdatedAt: true,
-    touchActivity:
-      willDispatchFieldChange &&
-      customFieldIds.some((fieldId) => {
-        const f = fieldMap.get(fieldId)
-        return !!f && fieldTouchesActivity(f)
-      }),
-  })
 
-  // One batched searchText recompute for every record with a corpus-feeding
-  // change (query-reduction plan §3A) — the per-record flushes were
-  // suppressed above. Runs BEFORE the inverse-sync loop: the rows are
-  // committed at this point, and a throwing sync must not leave every
-  // record's corpus stale. Failed fields count too (their rows may have
-  // committed before derived work threw); fully rejected records are
-  // skipped.
-  const searchTextIds: string[] = []
-  for (let i = 0; i < results.length; i++) {
-    const result = results[i]
-    if (result?.status !== 'fulfilled') continue
-    if (result.value.some((r) => fieldFeedsSearchText(ctx, r))) {
-      searchTextIds.push(entityInstanceIds[i]!)
+  const stampAndSearchIds: string[] = []
+  const stampOnlyIds: string[] = []
+  for (const id of changedStampSet) {
+    if (searchTextSet.has(id)) {
+      stampAndSearchIds.push(id)
+    } else {
+      stampOnlyIds.push(id)
     }
   }
-  if (searchTextIds.length > 0) {
-    await updateSearchTextForInstances(ctx.db, ctx.organizationId, searchTextIds)
+  const searchTextOnlyIds: string[] = []
+  for (const id of searchTextSet) {
+    if (!changedStampSet.has(id)) {
+      searchTextOnlyIds.push(id)
+    }
+  }
+
+  const touchActivity =
+    willDispatchFieldChange &&
+    customFieldIds.some((fieldId) => {
+      const f = fieldMap.get(fieldId)
+      return !!f && fieldTouchesActivity(f)
+    })
+
+  if (stampAndSearchIds.length > 0) {
+    await flushInstancesDerived(ctx.db, ctx.organizationId, stampAndSearchIds, {
+      stampUpdatedAt: true,
+      touchActivity,
+      refreshSearchText: true,
+    })
+  }
+  if (stampOnlyIds.length > 0) {
+    await flushInstancesDerived(ctx.db, ctx.organizationId, stampOnlyIds, {
+      stampUpdatedAt: true,
+      touchActivity,
+    })
+  }
+  if (searchTextOnlyIds.length > 0) {
+    await updateSearchTextForInstances(ctx.db, ctx.organizationId, searchTextOnlyIds)
   }
 
   // Bulk sync inverse relationships (aggregated across all entities). Each

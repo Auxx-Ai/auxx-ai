@@ -219,12 +219,15 @@ export function useFieldSelectOption(
   resourceFieldId: ResourceFieldId | null | undefined,
   optionValue: string | undefined
 ): SelectOption | null {
-  const field = useField(resourceFieldId)
-
-  if (!optionValue || !field?.options?.options) return null
-
-  const options = field.options.options as SelectOption[]
-  return options.find((o) => o.value === optionValue) ?? null
+  return useResourceStore(
+    useShallow((state) => {
+      if (!resourceFieldId || !optionValue) return null
+      const field = state.getFieldByRef(resourceFieldId)
+      const options = field?.options?.options as SelectOption[] | undefined
+      if (!options) return null
+      return options.find((o) => o.value === optionValue) ?? null
+    })
+  )
 }
 
 /**

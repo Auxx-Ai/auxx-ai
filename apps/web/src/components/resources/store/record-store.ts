@@ -148,6 +148,11 @@ export interface RecordStoreState {
   /** Update a single record (optimistic update) */
   updateRecord: (entityDefinitionId: string, id: string, updates: Partial<RecordMeta>) => void
 
+  /** Batch-update multiple records in a single store update */
+  updateRecordsBatch: (
+    entries: Array<{ entityDefinitionId: string; id: string; updates: Partial<RecordMeta> }>
+  ) => void
+
   /** Remove a record (after deletion) */
   removeRecord: (entityDefinitionId: string, id: string) => void
 
@@ -361,6 +366,20 @@ export const useRecordStore = create<RecordStoreState>()(
           if (record) {
             // Direct mutation - immer handles immutability
             Object.assign(record, updates)
+          }
+        })
+      },
+
+      updateRecordsBatch: (entries) => {
+        if (entries.length === 0) return
+        set((state) => {
+          for (const entry of entries) {
+            const entityDefinitionId = getNormalizedDefinitionId(entry.entityDefinitionId)
+            const record = state.records[entityDefinitionId]?.get(entry.id)
+            if (record) {
+              // Direct mutation - immer handles immutability
+              Object.assign(record, entry.updates)
+            }
           }
         })
       },
