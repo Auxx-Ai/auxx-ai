@@ -21,7 +21,7 @@ import { getModelType } from '@auxx/types/resource'
 import { getInverseCardinality } from '@auxx/utils'
 import { validateCalcExpression } from '@auxx/utils/calc-expression'
 import { generateKeyBetween } from '@auxx/utils/fractional-indexing'
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull, like, or } from 'drizzle-orm'
 import { err, ok } from 'neverthrow'
 import { type CustomFieldOptionsInput, type ModelType, ModelTypes } from './types'
 import { validateAiOptions } from './validate-ai-options'
@@ -184,19 +184,27 @@ async function resolveUniqueFieldName(
   entityDefinitionId: string,
   desiredName: string
 ): Promise<string> {
-  for (let attempt = 1; attempt <= 50; attempt++) {
-    const candidate = attempt === 1 ? desiredName : `${desiredName} ${attempt}`
-    const existing = await db.query.CustomField.findFirst({
-      where: and(
-        eq(schema.CustomField.name, candidate),
+  const escapedDesiredName = desiredName.replace(/[\\%_]/g, '\\$&')
+  const existingRows = await db
+    .select({ name: schema.CustomField.name })
+    .from(schema.CustomField)
+    .where(
+      and(
         eq(schema.CustomField.organizationId, organizationId),
         eq(schema.CustomField.modelType, modelType as any),
         eq(schema.CustomField.entityDefinitionId, entityDefinitionId),
-        isNull(schema.CustomField.appInstallationId)
-      ),
-      columns: { id: true },
-    })
-    if (!existing) return candidate
+        isNull(schema.CustomField.appInstallationId),
+        or(
+          eq(schema.CustomField.name, desiredName),
+          like(schema.CustomField.name, `${escapedDesiredName} %`)
+        )
+      )
+    )
+
+  const existingNames = new Set(existingRows.map((row) => row.name))
+  for (let attempt = 1; attempt <= 50; attempt++) {
+    const candidate = attempt === 1 ? desiredName : `${desiredName} ${attempt}`
+    if (!existingNames.has(candidate)) return candidate
   }
   throw new Error(`Cannot find an available field name for "${desiredName}"`)
 }
@@ -618,7 +626,10 @@ async function createRelationshipFieldWithInverse(
   const performOperation = async (tx: Transaction) => {
     // Query the related EntityDefinition to get its modelType
     const relatedDef = await tx.query.EntityDefinition.findFirst({
-      where: eq(schema.EntityDefinition.id, relatedEntityDefinitionId),
+      where: and(
+        eq(schema.EntityDefinition.id, relatedEntityDefinitionId),
+        eq(schema.EntityDefinition.organizationId, organizationId)
+      ),
     })
 
     if (!relatedDef) {

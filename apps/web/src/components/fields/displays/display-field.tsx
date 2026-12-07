@@ -2,8 +2,8 @@
 
 import { FieldType } from '@auxx/database/enums'
 import { getEffectiveFieldType } from '@auxx/lib/custom-fields/client'
-import { useDisplayOnlyContext } from '../display-only-provider'
-import { usePropertyContext } from '../property-provider'
+import { useOptionalDisplayOnlyContext } from '../display-only-provider'
+import { useOptionalPropertyContext } from '../property-provider'
 import { DisplayActor } from './display-actor'
 import { DisplayAddress, DisplayAddressStruct } from './display-address'
 import { DisplayCheckbox } from './display-checkbox'
@@ -28,11 +28,11 @@ import { DisplayUrl } from './display-url'
  * then falls back to DisplayOnlyContext (read-only display).
  */
 export function useFieldContext() {
-  try {
-    return usePropertyContext()
-  } catch {
-    return useDisplayOnlyContext()
-  }
+  const propertyCtx = useOptionalPropertyContext()
+  const displayOnlyCtx = useOptionalDisplayOnlyContext()
+  if (propertyCtx) return propertyCtx
+  if (displayOnlyCtx) return displayOnlyCtx
+  throw new Error('useFieldContext must be used within a PropertyProvider or DisplayOnlyProvider')
 }
 
 /**

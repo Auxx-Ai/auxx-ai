@@ -5,7 +5,7 @@ import type { TypedFieldValue } from '@auxx/types'
 import { toResourceFieldId } from '@auxx/types/field'
 import { type FileRef, getFileRefDownloadUrl } from '@auxx/types/file-ref'
 import type { RecordId } from '@auxx/types/resource'
-import { and, eq } from 'drizzle-orm'
+import { and, count, eq } from 'drizzle-orm'
 import { getCachedResource } from '../cache'
 import { batchUpdateDisplayValues, clearDisplayValues } from '../entity-instances'
 import type { ResourceField } from '../resources/registry/field-types'
@@ -48,7 +48,8 @@ export class DisplayFieldService {
    */
   async recalculateDisplayField(
     entityDefinitionId: string,
-    displayFieldType: DisplayFieldType
+    displayFieldType: DisplayFieldType,
+    options?: { skipSearchTextRebuild?: boolean }
   ): Promise<RecalculateDisplayFieldResult> {
     const config = DISPLAY_FIELD_CONFIG[displayFieldType]
 
@@ -72,12 +73,15 @@ export class DisplayFieldService {
       })
 
       // Update searchText when primary or secondary is cleared
-      if (displayFieldType === 'primary' || displayFieldType === 'secondary') {
+      if (
+        !options?.skipSearchTextRebuild &&
+        (displayFieldType === 'primary' || displayFieldType === 'secondary')
+      ) {
         await this.updateSearchTextForEntityDefinition(entityDefinitionId)
       }
 
-      const count = await this.db
-        .select({ id: schema.EntityInstance.id })
+      const [countRow] = await this.db
+        .select({ total: count() })
         .from(schema.EntityInstance)
         .where(
           and(
@@ -86,7 +90,8 @@ export class DisplayFieldService {
           )
         )
 
-      return { displayFieldType, processed: count.length, updated: count.length }
+      const total = countRow?.total ?? 0
+      return { displayFieldType, processed: total, updated: total }
     }
 
     let processed = 0
@@ -224,7 +229,10 @@ export class DisplayFieldService {
     }
 
     // Update searchText for all instances when primary or secondary display field changes
-    if (displayFieldType === 'primary' || displayFieldType === 'secondary') {
+    if (
+      !options?.skipSearchTextRebuild &&
+      (displayFieldType === 'primary' || displayFieldType === 'secondary')
+    ) {
       await this.updateSearchTextForEntityDefinition(entityDefinitionId)
     }
 
@@ -251,9 +259,23 @@ export class DisplayFieldService {
     displayFieldTypes: DisplayFieldType[]
   ): Promise<RecalculateDisplayFieldResult[]> {
     const results: RecalculateDisplayFieldResult[] = []
+    let needsSearchTextRebuild = false
+
     for (const displayFieldType of displayFieldTypes) {
-      results.push(await this.recalculateDisplayField(entityDefinitionId, displayFieldType))
+      results.push(
+        await this.recalculateDisplayField(entityDefinitionId, displayFieldType, {
+          skipSearchTextRebuild: true,
+        })
+      )
+      if (displayFieldType === 'primary' || displayFieldType === 'secondary') {
+        needsSearchTextRebuild = true
+      }
     }
+
+    if (needsSearchTextRebuild) {
+      await this.updateSearchTextForEntityDefinition(entityDefinitionId)
+    }
+
     return results
   }
 
@@ -353,41 +375,47 @@ export class DisplayFieldService {
       const ctx = { db: this.db, organizationId: this.organizationId }
       const deps = { queue: createProductionQueuePort(), now: () => new Date() }
 
-      for (const assetId of assetIds) {
-        const ensured = await ensureThumbnailPresets(ctx, deps, {
-          source: { type: 'asset', assetId },
-          createdById: 'system',
-          presets: ['avatar-128'],
-          defaultOptions: { visibility: 'PUBLIC' },
-        })
-        if (ensured.isErr()) throw ensured.error
+      const CONCURRENCY = 10
+      for (let i = 0; i < assetIds.length; i += CONCURRENCY) {
+        const chunk = assetIds.slice(i, i + CONCURRENCY)
+        await Promise.all(
+          chunk.map(async (assetId) => {
+            const ensured = await ensureThumbnailPresets(ctx, deps, {
+              source: { type: 'asset', assetId },
+              createdById: 'system',
+              presets: ['avatar-128'],
+              defaultOptions: { visibility: 'PUBLIC' },
+            })
+            if (ensured.isErr()) throw ensured.error
 
-        const [result] = ensured.value
+            const [result] = ensured.value
 
-        // Queued: the job owns the write once it has generated the file.
-        if (!result || result.status === 'queued' || !result.storageLocationId) continue
+            // Queued: the job owns the write once it has generated the file.
+            if (!result || result.status === 'queued' || !result.storageLocationId) return
 
-        const [location] = await this.db
-          .select({ externalUrl: schema.StorageLocation.externalUrl })
-          .from(schema.StorageLocation)
-          .where(eq(schema.StorageLocation.id, result.storageLocationId))
-          .limit(1)
-        const cdnUrl = location?.externalUrl
-        if (!cdnUrl) continue
+            const [location] = await this.db
+              .select({ externalUrl: schema.StorageLocation.externalUrl })
+              .from(schema.StorageLocation)
+              .where(eq(schema.StorageLocation.id, result.storageLocationId))
+              .limit(1)
+            const cdnUrl = location?.externalUrl
+            if (!cdnUrl) return
 
-        const resolved = await applyAvatarThumbnailUrl(
-          this.db,
-          this.organizationId,
-          assetId,
-          cdnUrl
-        )
-        if (resolved) {
-          await publishAvatarResolved({
-            organizationId: this.organizationId,
-            cdnUrl: resolved.cdnUrl,
-            instances: resolved.instances,
+            const resolved = await applyAvatarThumbnailUrl(
+              this.db,
+              this.organizationId,
+              assetId,
+              cdnUrl
+            )
+            if (resolved) {
+              await publishAvatarResolved({
+                organizationId: this.organizationId,
+                cdnUrl: resolved.cdnUrl,
+                instances: resolved.instances,
+              })
+            }
           })
-        }
+        )
       }
     } catch (error) {
       console.warn('[avatar] Failed to resolve batch avatar thumbnails', {

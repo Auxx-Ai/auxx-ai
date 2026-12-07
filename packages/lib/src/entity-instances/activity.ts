@@ -135,30 +135,25 @@ export async function touchEntityInteraction(
 
   try {
     // Like the activity touch, interaction stamps are bookkeeping and
-    // intentionally leave `updatedAt` alone (D-7).
+    // intentionally leave `updatedAt` alone (D-7). Single atomic UPDATE so
+    // first-wins and last-wins guards share one row lock and roundtrip.
     await db
       .update(schema.EntityInstance)
-      .set({ firstInteractionAt: sentAt, firstInteractionMessageId: messageId })
+      .set({
+        firstInteractionAt: sql`CASE WHEN ${schema.EntityInstance.firstInteractionAt} IS NULL OR ${schema.EntityInstance.firstInteractionAt} > ${sentAt} THEN ${sentAt} ELSE ${schema.EntityInstance.firstInteractionAt} END`,
+        firstInteractionMessageId: sql`CASE WHEN ${schema.EntityInstance.firstInteractionAt} IS NULL OR ${schema.EntityInstance.firstInteractionAt} > ${sentAt} THEN ${messageId} ELSE ${schema.EntityInstance.firstInteractionMessageId} END`,
+        lastInteractionAt: sql`CASE WHEN ${schema.EntityInstance.lastInteractionAt} IS NULL OR ${schema.EntityInstance.lastInteractionAt} < ${sentAt} THEN ${sentAt} ELSE ${schema.EntityInstance.lastInteractionAt} END`,
+        lastInteractionMessageId: sql`CASE WHEN ${schema.EntityInstance.lastInteractionAt} IS NULL OR ${schema.EntityInstance.lastInteractionAt} < ${sentAt} THEN ${messageId} ELSE ${schema.EntityInstance.lastInteractionMessageId} END`,
+      })
       .where(
         and(
           inArray(schema.EntityInstance.id, entityInstanceIds),
           eq(schema.EntityInstance.organizationId, organizationId),
-          // First-wins guard — only an older message may claim "first".
+          // Only touch rows where at least one bound actually moves — keeps
+          // replays and in-between timestamps pure no-ops.
           or(
             sql`${schema.EntityInstance.firstInteractionAt} IS NULL`,
-            sql`${schema.EntityInstance.firstInteractionAt} > ${sentAt}`
-          )
-        )
-      )
-    await db
-      .update(schema.EntityInstance)
-      .set({ lastInteractionAt: sentAt, lastInteractionMessageId: messageId })
-      .where(
-        and(
-          inArray(schema.EntityInstance.id, entityInstanceIds),
-          eq(schema.EntityInstance.organizationId, organizationId),
-          // Last-wins guard — never rewind.
-          or(
+            sql`${schema.EntityInstance.firstInteractionAt} > ${sentAt}`,
             sql`${schema.EntityInstance.lastInteractionAt} IS NULL`,
             sql`${schema.EntityInstance.lastInteractionAt} < ${sentAt}`
           )

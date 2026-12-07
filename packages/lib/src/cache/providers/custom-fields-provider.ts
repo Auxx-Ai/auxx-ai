@@ -6,19 +6,54 @@ import { eq } from 'drizzle-orm'
 import { ArrayAccessor, NestedRecordAccessor } from '../accessors'
 import type { CacheProvider } from '../org-cache-provider'
 
+interface CustomFieldsIndex {
+  byId: Map<string, CustomFieldEntity>
+  bySystemAttribute: Map<string, CustomFieldEntity>
+  byEntityDefSystemAttribute: Map<string, Map<string, CustomFieldEntity>>
+}
+
+/**
+ * Memoized per cached `customFields` object identity so repeated `byId` /
+ * `bySystemAttribute` lookups are O(1) instead of scanning every entity def.
+ */
+const customFieldsIndexCache = new WeakMap<Record<string, CustomFieldEntity[]>, CustomFieldsIndex>()
+
+function getCustomFieldsIndex(data: Record<string, CustomFieldEntity[]>): CustomFieldsIndex {
+  let index = customFieldsIndexCache.get(data)
+  if (!index) {
+    const byId = new Map<string, CustomFieldEntity>()
+    const bySystemAttribute = new Map<string, CustomFieldEntity>()
+    const byEntityDefSystemAttribute = new Map<string, Map<string, CustomFieldEntity>>()
+
+    for (const [entityDefId, fields] of Object.entries(data)) {
+      let defAttrMap: Map<string, CustomFieldEntity> | undefined
+      for (const f of fields) {
+        if (!byId.has(f.id)) byId.set(f.id, f)
+        if (f.systemAttribute) {
+          if (!bySystemAttribute.has(f.systemAttribute)) {
+            bySystemAttribute.set(f.systemAttribute, f)
+          }
+          if (!defAttrMap) {
+            defAttrMap = new Map()
+            byEntityDefSystemAttribute.set(entityDefId, defAttrMap)
+          }
+          if (!defAttrMap.has(f.systemAttribute)) {
+            defAttrMap.set(f.systemAttribute, f)
+          }
+        }
+      }
+    }
+
+    index = { byId, bySystemAttribute, byEntityDefSystemAttribute }
+    customFieldsIndexCache.set(data, index)
+  }
+  return index
+}
+
 /** Computes custom fields grouped by entityDefId for an organization */
 export const customFieldsProvider: CacheProvider<Record<string, CustomFieldEntity[]>> = {
   async compute(orgId, db) {
-    // Get all entity definition IDs for this org
-    const entityDefs = await db
-      .select({ id: schema.EntityDefinition.id })
-      .from(schema.EntityDefinition)
-      .where(eq(schema.EntityDefinition.organizationId, orgId))
-
-    const entityDefIds = entityDefs.map((e) => e.id)
-    if (entityDefIds.length === 0) return {}
-
-    // Fetch all custom fields for these entity definitions
+    // Fetch all custom fields for this org (returns [] for empty orgs)
     const fields = await db
       .select()
       .from(schema.CustomField)
@@ -48,49 +83,35 @@ export const customFieldsProvider: CacheProvider<Record<string, CustomFieldEntit
         })
         return Object.assign(groupAccessor, {
           async bySystemAttribute(attr: string): Promise<CustomFieldEntity | null> {
-            const fields = await groupAccessor.all()
-            return fields.find((f) => f.systemAttribute === attr) ?? null
+            const data = await dataFn()
+            return (
+              getCustomFieldsIndex(data).byEntityDefSystemAttribute.get(entityDefId)?.get(attr) ??
+              null
+            )
           },
         })
       },
-      // Deep sugar: search by systemAttribute across all entities
+      // Deep sugar: O(1) lookup by systemAttribute across all entities
       async bySystemAttribute(attr: string): Promise<CustomFieldEntity | null> {
         const data = await dataFn()
-        for (const fields of Object.values(data)) {
-          const found = fields.find((f) => f.systemAttribute === attr)
-          if (found) return found
-        }
-        return null
+        return getCustomFieldsIndex(data).bySystemAttribute.get(attr) ?? null
       },
-      // Batch resolve: single pass through all fields for multiple attributes
+      // Batch resolve: O(k) lookup against the memoized systemAttribute index
       async bySystemAttributes<T extends string>(
         attrs: T[]
       ): Promise<Record<T, CustomFieldEntity | null>> {
         const data = await dataFn()
-        const remaining = new Set<T>(attrs)
-        const result = Object.fromEntries(attrs.map((a) => [a, null])) as Record<
-          T,
-          CustomFieldEntity | null
-        >
-        for (const fields of Object.values(data)) {
-          if (remaining.size === 0) break
-          for (const f of fields) {
-            if (f.systemAttribute && remaining.has(f.systemAttribute as T)) {
-              result[f.systemAttribute as T] = f
-              remaining.delete(f.systemAttribute as T)
-            }
-          }
+        const { bySystemAttribute } = getCustomFieldsIndex(data)
+        const result = {} as Record<T, CustomFieldEntity | null>
+        for (const attr of attrs) {
+          result[attr] = bySystemAttribute.get(attr) ?? null
         }
         return result
       },
-      // Deep sugar: search by field ID across all entities
+      // Deep sugar: O(1) lookup by field ID across all entities
       async byId(fieldId: string): Promise<CustomFieldEntity | null> {
         const data = await dataFn()
-        for (const fields of Object.values(data)) {
-          const found = fields.find((f) => f.id === fieldId)
-          if (found) return found
-        }
-        return null
+        return getCustomFieldsIndex(data).byId.get(fieldId) ?? null
       },
     })
   },

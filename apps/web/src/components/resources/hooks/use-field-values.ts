@@ -243,6 +243,13 @@ export function useFieldCellState(
     fieldValueFetchQueue.queueFetch(recordId, canonicalRef)
   }, [autoFetch, state.value, key, recordId, canonicalRef])
 
+  // Clear requested set when key changes to prevent unbounded Set growth
+  // and stale skip on recycled virtual rows
+  // biome-ignore lint/correctness/useExhaustiveDependencies: key triggers clearing the requested set
+  useEffect(() => {
+    requestedRef.current.clear()
+  }, [key])
+
   return state
 }
 

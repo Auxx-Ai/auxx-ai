@@ -32,6 +32,41 @@ export interface DeleteCustomFieldInput {
    * — user-facing deletes never set this, so protected fields stay read-only.
    */
   allowProtectedDeletion?: boolean
+  /**
+   * Internal option for batch callers (e.g. `deleteAppFields`) that defer
+   * `searchText` rebuilding until after all fields are deleted so each
+   * affected entity definition is rebuilt once instead of N times.
+   */
+  skipSearchTextRebuild?: boolean
+}
+
+/**
+ * Field types that contribute to `EntityInstance.searchText` (mirrors
+ * `SEARCH_TEXT_INDEXED_FIELD_TYPES` + legacy `PHONE` in `../field-values/search-text.ts`).
+ */
+const SEARCH_TEXT_FIELD_TYPES = new Set<string>([
+  'TEXT',
+  'RICH_TEXT',
+  'ADDRESS',
+  'EMAIL',
+  'URL',
+  'PHONE_INTL',
+  'PHONE',
+  'SINGLE_SELECT',
+  'MULTI_SELECT',
+  'TAGS',
+  'NAME',
+  'ADDRESS_STRUCT',
+  'RELATIONSHIP',
+])
+
+function isFieldSearchTextIndexed(field: {
+  type: string
+  isHidden?: boolean | null
+  isIdentity?: boolean | null
+}): boolean {
+  if (field.isHidden || field.isIdentity) return false
+  return SEARCH_TEXT_FIELD_TYPES.has(field.type)
 }
 
 /**
@@ -42,7 +77,12 @@ export interface DeleteCustomFieldInput {
  * @returns Result with success status
  */
 export async function deleteCustomField(input: DeleteCustomFieldInput) {
-  const { resourceFieldId, organizationId, allowProtectedDeletion = false } = input
+  const {
+    resourceFieldId,
+    organizationId,
+    allowProtectedDeletion = false,
+    skipSearchTextRebuild = false,
+  } = input
 
   // Parse ResourceFieldId to get components
   const { fieldId: id } = parseResourceFieldId(resourceFieldId)
@@ -99,11 +139,25 @@ export async function deleteCustomField(input: DeleteCustomFieldInput) {
   const deleteResult = await fromDatabase(
     database.transaction(async (tx) => {
       // Delete values for primary field from FieldValue table
-      await tx.delete(schema.FieldValue).where(eq(schema.FieldValue.fieldId, id))
+      await tx
+        .delete(schema.FieldValue)
+        .where(
+          and(
+            eq(schema.FieldValue.fieldId, id),
+            eq(schema.FieldValue.organizationId, organizationId)
+          )
+        )
 
       // If relationship field with inverse, also delete inverse values and field
       if (inverseFieldId) {
-        await tx.delete(schema.FieldValue).where(eq(schema.FieldValue.fieldId, inverseFieldId))
+        await tx
+          .delete(schema.FieldValue)
+          .where(
+            and(
+              eq(schema.FieldValue.fieldId, inverseFieldId),
+              eq(schema.FieldValue.organizationId, organizationId)
+            )
+          )
 
         await tx
           .delete(schema.CustomField)
@@ -200,12 +254,23 @@ export async function deleteCustomField(input: DeleteCustomFieldInput) {
 
   // The transaction dropped every FieldValue row of the field, but `searchText`
   // is a denormalized corpus — without this rebuild a deleted field's values
-  // stay searchable forever.
-  if (field.entityDefinitionId) {
+  // stay searchable forever. Skip when the field does not contribute to
+  // `searchText` (hidden, identity, or non-indexed type and not a display field).
+  const affectsDisplaySearchText = affectedDefs.some(
+    (d) => d.column === 'displayName' || d.column === 'secondaryDisplayValue'
+  )
+  const needsSearchTextRebuild =
+    Boolean(field.entityDefinitionId) &&
+    (affectsDisplaySearchText || isFieldSearchTextIndexed(field))
+
+  if (!skipSearchTextRebuild && needsSearchTextRebuild && field.entityDefinitionId) {
     await updateSearchTextForEntityDefinition(database, organizationId, field.entityDefinitionId)
   }
 
-  return ok(deleteResult.value)
+  return ok({
+    ...deleteResult.value,
+    needsSearchTextRebuild,
+  })
 }
 
 /**
@@ -250,6 +315,7 @@ export async function deleteAppFields(
   // it as a side effect of deleting its pair. Track what is gone and skip re-processing;
   // a `CUSTOM_FIELD_NOT_FOUND` for anything NOT already tracked is a real failure.
   const deletedIds = new Set<string>()
+  const searchTextDefsByOrg = new Map<string, Set<string>>()
   for (const field of fields.value) {
     if (deletedIds.has(field.id)) continue
     if (!field.entityDefinitionId) continue
@@ -257,12 +323,27 @@ export async function deleteAppFields(
       resourceFieldId: toResourceFieldId(field.entityDefinitionId, field.id),
       organizationId: field.organizationId,
       allowProtectedDeletion: true,
+      skipSearchTextRebuild: true,
     })
     if (result.isErr()) {
       if (result.error.code === 'CUSTOM_FIELD_NOT_FOUND') continue
       return err(result.error)
     }
     for (const deletedId of result.value.deletedFieldIds) deletedIds.add(deletedId)
+    if (result.value.needsSearchTextRebuild) {
+      let defs = searchTextDefsByOrg.get(field.organizationId)
+      if (!defs) {
+        defs = new Set<string>()
+        searchTextDefsByOrg.set(field.organizationId, defs)
+      }
+      defs.add(field.entityDefinitionId)
+    }
+  }
+
+  for (const [orgId, entityDefIds] of searchTextDefsByOrg) {
+    for (const entityDefinitionId of entityDefIds) {
+      await updateSearchTextForEntityDefinition(database, orgId, entityDefinitionId)
+    }
   }
 
   return ok({ deletedFieldIds: [...deletedIds] })

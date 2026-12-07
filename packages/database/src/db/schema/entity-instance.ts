@@ -148,19 +148,12 @@ export const EntityInstance = pgTable(
       'btree',
       table.entityDefinitionId.asc().nullsLast()
     ),
-    // Index for organization lookups
-    index('EntityInstance_organizationId_idx').using(
-      'btree',
-      table.organizationId.asc().nullsLast()
-    ),
-    // Index for archived instances
-    index('EntityInstance_archivedAt_idx').using('btree', table.archivedAt.asc().nullsLast()),
-    // Composite index for common queries
-    index('EntityInstance_orgId_defId_idx').using(
-      'btree',
-      table.organizationId.asc().nullsLast(),
-      table.entityDefinitionId.asc().nullsLast()
-    ),
+    // FK index for creator lookups / User delete verification
+    index('EntityInstance_createdById_idx').using('btree', table.createdById.asc().nullsLast()),
+    // Partial index for archived instances
+    index('EntityInstance_archivedAt_idx')
+      .using('btree', table.archivedAt.asc().nullsLast())
+      .where(sql`"archivedAt" IS NOT NULL`),
     // Index for display name sorting
     index('EntityInstance_displayName_idx').using('btree', table.displayName.asc().nullsLast()),
     // Staleness scanner index: org + entity type + activity recency.
@@ -231,11 +224,9 @@ export const EntityInstance = pgTable(
     // Org-scoped composite to match the two GIN indexes from migration 0058
     // (which is also where `pg_trgm` and `btree_gin` are installed — `btree_gin`
     // is what lets `organizationId` lead a GIN index).
-    index('EntityInstance_org_secondaryDisplayValue_trgm_idx').using(
-      'gin',
-      table.organizationId,
-      table.secondaryDisplayValue.op('gin_trgm_ops')
-    ),
+    index('EntityInstance_org_secondaryDisplayValue_trgm_idx')
+      .using('gin', table.organizationId, table.secondaryDisplayValue.op('gin_trgm_ops'))
+      .where(sql`"secondaryDisplayValue" IS NOT NULL`),
     // Note: the org-scoped GIN indexes for the other two search arms
     // (`EntityInstance_org_searchText_gin_idx` on
     // `to_tsvector('english', COALESCE("searchText", ''))` and

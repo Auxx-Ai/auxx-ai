@@ -105,11 +105,17 @@ export const RecordIdentity = pgTable(
       table.appFieldKey.asc().nullsLast(),
       table.externalId.asc().nullsLast()
     ),
-    // Batch loader for the "linked systems" display (one query per page of records).
-    index('RecordIdentity_entityInstanceId_idx').using(
+    // FK indexes
+    index('RecordIdentity_entityDefinitionId_idx').using(
       'btree',
-      table.entityInstanceId.asc().nullsLast()
+      table.entityDefinitionId.asc().nullsLast()
     ),
+    index('RecordIdentity_appInstallationId_idx').using(
+      'btree',
+      table.appInstallationId.asc().nullsLast()
+    ),
+    index('RecordIdentity_connectionId_idx').using('btree', table.connectionId.asc().nullsLast()),
+    index('RecordIdentity_fieldId_idx').using('btree', table.fieldId.asc().nullsLast()),
     // One identity -> one record. connectionId/appFieldKey COALESCE'd so NULLs
     // (installation-scoped / bare-source links) still collide correctly.
     uniqueIndex('RecordIdentity_identity_key').using(

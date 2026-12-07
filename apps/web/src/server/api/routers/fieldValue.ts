@@ -171,7 +171,7 @@ export const fieldValueRouter = createTRPCRouter({
   setBulk: capabilityProcedure
     .input(
       z.object({
-        recordIds: z.array(z.string()).min(1), // RecordId format
+        recordIds: z.array(z.string()).min(1).max(500), // RecordId format
         values: z.array(
           z.object({
             fieldId: fieldIdSchema,

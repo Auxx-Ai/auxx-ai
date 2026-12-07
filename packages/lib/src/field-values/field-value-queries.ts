@@ -525,25 +525,31 @@ export async function batchGetValues(
   // Validate all field references upfront (fail-fast)
   await validateFieldReferences(ctx.organizationId, fieldReferences)
 
-  // Fast path: if all refs are direct fields (not multi-hop paths), batch into a single query
-  const allDirect = fieldReferences.every((ref) => !isFieldPath(ref))
-
-  const results: TypedFieldValueResult[] = []
-
-  if (allDirect) {
-    const direct = await batchGetAllDirectFieldValues(
-      ctx,
-      recordIds,
-      fieldReferences as ResourceFieldId[]
-    )
-    results.push(...direct.values)
-  } else {
-    // Slow path: sequential per-field resolution (handles relationship traversals)
-    for (const ref of fieldReferences) {
-      const refResults = await resolveFieldReference(ctx, recordIds, ref)
-      results.push(...refResults)
+  // Partition direct fields (single batched query) from multi-hop relationship
+  // paths so a single path column never knocks direct columns off the fast path
+  // (or drops their aiStatus / aiMetadata / managedByConnectorId / sync /
+  // relationship redaction metadata). Run direct + path resolutions concurrently.
+  const directRefs: ResourceFieldId[] = []
+  const pathRefs: FieldPath[] = []
+  for (const ref of fieldReferences) {
+    if (isFieldPath(ref)) {
+      pathRefs.push(ref)
+    } else {
+      directRefs.push(ref as ResourceFieldId)
     }
   }
+
+  const tasks: Array<Promise<TypedFieldValueResult[]>> = []
+  if (directRefs.length > 0) {
+    tasks.push(
+      batchGetAllDirectFieldValues(ctx, recordIds, directRefs).then((direct) => direct.values)
+    )
+  }
+  for (const pathRef of pathRefs) {
+    tasks.push(resolveFieldReference(ctx, recordIds, pathRef))
+  }
+
+  const results = (await Promise.all(tasks)).flat()
 
   return { values: mailGate ? mailGate.filterValues(results) : results }
 }
@@ -641,8 +647,19 @@ async function batchGetAllDirectFieldValues(
     fieldOptionsMap.set(fieldId, info.fieldOptions)
   }
 
-  // Separate NAME fields
-  const nameFieldIds = allFieldIds.filter((fid) => fieldTypeMap.get(fid) === FieldTypeEnum.NAME)
+  // Resolve linked NAME fields from their already-loaded registry options so
+  // their part fields ride the single FieldValue query below instead of issuing
+  // an extra SELECT per NAME field (matching `getValues`).
+  const linkedNameFields: LinkedNameField[] = []
+  const seenNameIds = new Set<string>()
+  for (const fid of allFieldIds) {
+    if (seenNameIds.has(fid)) continue
+    const fieldType = fieldTypeMap.get(fid)
+    if (fieldType !== FieldTypeEnum.NAME) continue
+    seenNameIds.add(fid)
+    const parts = readNameParts({ type: fieldType, options: fieldOptionsMap.get(fid) })
+    if (parts) linkedNameFields.push({ fieldId: fid, parts })
+  }
 
   // Categorize remaining fields into system vs FieldValue-backed
   const { entityDefinitionId } = parseRecordId(recordIds[0]!)
@@ -654,74 +671,66 @@ async function batchGetAllDirectFieldValues(
     fieldOptionsMap
   )
 
-  const results: TypedFieldValueResult[] = []
+  const bucketTasks: Array<Promise<TypedFieldValueResult[]>> = []
 
-  // FieldValue-backed fields (custom resource fields + system fields stored in FieldValue)
-  if (categorized.fieldValueFieldIds.length > 0) {
-    const fvResults = await fetchFieldValueResults(
-      ctx,
-      entityInstanceIds,
-      categorized.fieldValueFieldIds,
-      instanceToRecordId,
-      fieldIdToRef,
-      fieldTypeMap,
-      fieldOptionsMap
+  // FieldValue-backed fields (custom resource fields + system fields stored in
+  // FieldValue) plus linked NAME fields (their part fields ride the same SELECT
+  // and compose in memory — zero extra queries).
+  if (categorized.fieldValueFieldIds.length > 0 || linkedNameFields.length > 0) {
+    bucketTasks.push(
+      fetchFieldValueResults(
+        ctx,
+        recordIds,
+        entityInstanceIds,
+        categorized.fieldValueFieldIds,
+        linkedNameFields,
+        instanceToRecordId,
+        fieldIdToRef,
+        fieldTypeMap,
+        fieldOptionsMap
+      )
     )
-    results.push(...fvResults)
   }
 
   // System table fields (Layer 1)
   if (categorized.systemDbFields.length > 0) {
-    const systemResults = await resolveSystemTableFields(
-      ctx,
-      entityDefinitionId as TableId,
-      entityInstanceIds,
-      categorized.systemDbFields
+    bucketTasks.push(
+      resolveSystemTableFields(
+        ctx,
+        entityDefinitionId as TableId,
+        entityInstanceIds,
+        categorized.systemDbFields
+      )
     )
-    results.push(...systemResults)
   }
 
   // EntityInstance column fields (created_at/updated_at/id on EntityDefinition entities)
   if (categorized.entityInstanceDbFields.length > 0) {
-    const entityInstanceResults = await resolveEntityInstanceFields(
-      ctx,
-      entityDefinitionId,
-      entityInstanceIds,
-      categorized.entityInstanceDbFields
+    bucketTasks.push(
+      resolveEntityInstanceFields(
+        ctx,
+        entityDefinitionId,
+        entityInstanceIds,
+        categorized.entityInstanceDbFields
+      )
     )
-    results.push(...entityInstanceResults)
   }
 
   // Virtual fields (Layer 2)
   if (categorized.virtualFields.length > 0) {
-    const virtualResults = await fetchVirtualFieldResults(
-      ctx,
-      entityDefinitionId,
-      entityInstanceIds,
-      categorized.virtualFields,
-      categorized.fieldIdToKeyMap,
-      instanceToRecordId
+    bucketTasks.push(
+      fetchVirtualFieldResults(
+        ctx,
+        entityDefinitionId,
+        entityInstanceIds,
+        categorized.virtualFields,
+        categorized.fieldIdToKeyMap,
+        instanceToRecordId
+      )
     )
-    results.push(...virtualResults)
   }
 
-  // NAME fields
-  for (const nameFieldId of nameFieldIds) {
-    const nameValues = await resolveNameFieldValues(ctx, recordIds, nameFieldId)
-    const ref = fieldIdToRef.get(nameFieldId)!
-    const nameFieldType = fieldTypeMap.get(nameFieldId)!
-    const nameFieldOptions = fieldOptionsMap.get(nameFieldId)
-
-    for (const [recordId, value] of nameValues) {
-      results.push({
-        recordId,
-        fieldRef: ref,
-        value,
-        fieldType: nameFieldType,
-        fieldOptions: nameFieldOptions,
-      })
-    }
-  }
+  const results = (await Promise.all(bucketTasks)).flat()
 
   return { values: results }
 }
@@ -888,13 +897,30 @@ function fieldValueColumns(valueJsonWhen: SQL | true) {
  */
 async function fetchFieldValueResults(
   ctx: FieldValueContext,
+  recordIds: RecordId[],
   entityInstanceIds: string[],
   fieldIds: string[],
+  linkedNameFields: LinkedNameField[],
   instanceToRecordId: Map<string, RecordId>,
   fieldIdToRef: Map<string, ResourceFieldId>,
   fieldTypeMap: Map<string, FieldType>,
   fieldOptionsMap: Map<string, FieldOptions | undefined>
 ): Promise<TypedFieldValueResult[]> {
+  // Part ids pulled in ONLY to compose a linked NAME field (matching `getValues`).
+  // A part the caller DID request is absent from this set so it is emitted
+  // normally AND reused for NAME composition in the same single SELECT.
+  const requestedFieldIds = new Set(fieldIds)
+  const composeOnlyFieldIds = new Set<string>()
+  for (const { parts } of linkedNameFields) {
+    for (const partId of [parts.firstNameFieldId, parts.lastNameFieldId]) {
+      if (!requestedFieldIds.has(partId)) composeOnlyFieldIds.add(partId)
+    }
+  }
+  const fetchFieldIds =
+    composeOnlyFieldIds.size > 0
+      ? [...requestedFieldIds, ...composeOnlyFieldIds]
+      : [...requestedFieldIds]
+
   // `valueJson` is the `{ v, meta }` envelope: the value for json-typed fields,
   // and metadata (AI provenance, a CURRENCY row's ISO code) for any type. Ship
   // it exactly when a row has one.
@@ -909,7 +935,8 @@ async function fetchFieldValueResults(
   // section 7) needs the records' live connector items: a paused or
   // hand-edited cell carries no marker, and an empty paused cell has no row at
   // all. The item read runs BESIDE the value query, never after it, so the
-  // batch pays one more indexed query and no added latency.
+  // batch pays one more indexed query and no added latency. Skip it when the
+  // batch only fetched compose-only part rows for NAME fields.
   const [rows, bindingsByInstance] = await Promise.all([
     ctx.db
       .select(fieldValueColumns(valueJsonWhen))
@@ -917,12 +944,14 @@ async function fetchFieldValueResults(
       .where(
         and(
           eq(schema.FieldValue.organizationId, ctx.organizationId),
-          inArray(schema.FieldValue.fieldId, fieldIds),
+          inArray(schema.FieldValue.fieldId, fetchFieldIds),
           inArray(schema.FieldValue.entityId, entityInstanceIds)
         )
       )
       .orderBy(asc(schema.FieldValue.sortKey)),
-    listItemBindingsForInstances(ctx.db, ctx.organizationId, entityInstanceIds),
+    fieldIds.length > 0
+      ? listItemBindingsForInstances(ctx.db, ctx.organizationId, entityInstanceIds)
+      : Promise.resolve(new Map()),
   ])
 
   // Group by (entityId, fieldId)
@@ -949,6 +978,7 @@ async function fetchFieldValueResults(
   for (const [, fieldRows] of grouped) {
     const entityId = fieldRows[0]!.entityId
     const fieldId = fieldRows[0]!.fieldId
+    if (composeOnlyFieldIds.has(fieldId)) continue
     const recordId = instanceToRecordId.get(entityId)
     const fieldRef = fieldIdToRef.get(fieldId)
     const fieldType = fieldTypeMap.get(fieldId)
@@ -1084,6 +1114,35 @@ async function fetchFieldValueResults(
         managedByConnectorId: null,
         sync,
       })
+    }
+  }
+
+  // Compose linked NAME fields from the already-fetched part rows (zero extra queries).
+  if (linkedNameFields.length > 0) {
+    for (const recordId of recordIds) {
+      const entityInstanceId = parseRecordId(recordId).entityInstanceId
+      const partText = new Map<string, string>()
+      for (const { parts } of linkedNameFields) {
+        for (const partId of [parts.firstNameFieldId, parts.lastNameFieldId]) {
+          if (partText.has(partId)) continue
+          const partRows = grouped.get(`${entityInstanceId}:${partId}`)
+          if (partRows && partRows.length > 0) {
+            // Lowest sortKey wins — rows arrive ordered.
+            partText.set(partId, partRows[0]!.valueText ?? '')
+          }
+        }
+      }
+
+      const composed = composeNameValues(entityInstanceId, linkedNameFields, partText)
+      for (const [nameFieldId, value] of composed) {
+        results.push({
+          recordId,
+          fieldRef: fieldIdToRef.get(nameFieldId)!,
+          value,
+          fieldType: fieldTypeMap.get(nameFieldId)!,
+          fieldOptions: fieldOptionsMap.get(nameFieldId),
+        })
+      }
     }
   }
 

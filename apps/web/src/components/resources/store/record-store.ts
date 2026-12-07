@@ -27,6 +27,18 @@ import {
 const BATCH_DELAY = 50 // ms to wait before processing batch
 const MAX_BATCH_SIZE = 100 // max records per batch request
 
+/** Single module-level batch timer for all resource types (kept out of Zustand/Immer state) */
+let batchTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleBatchTimer() {
+  if (!batchTimer) {
+    batchTimer = setTimeout(() => {
+      batchTimer = null
+      // Provider picks up via subscription to pendingFetchIds.size
+    }, BATCH_DELAY)
+  }
+}
+
 /**
  * Record metadata from RecordPickerItem
  * Contains full resource data including display fields and database row
@@ -126,9 +138,6 @@ export interface RecordStoreState {
   /** RecordIds we've attempted to load at least once (found or not-found). Distinguishes "never fetched" from "fetched, empty". */
   attemptedIds: Set<RecordId>
 
-  /** Single batch timer for all resource types */
-  batchTimer: ReturnType<typeof setTimeout> | null
-
   // ─────────────────────────────────────────────────────────────────
   // RECORD ACTIONS
   // ─────────────────────────────────────────────────────────────────
@@ -138,6 +147,11 @@ export interface RecordStoreState {
 
   /** Update a single record (optimistic update) */
   updateRecord: (entityDefinitionId: string, id: string, updates: Partial<RecordMeta>) => void
+
+  /** Batch-update multiple records in a single store update */
+  updateRecordsBatch: (
+    entries: Array<{ entityDefinitionId: string; id: string; updates: Partial<RecordMeta> }>
+  ) => void
 
   /** Remove a record (after deletion) */
   removeRecord: (entityDefinitionId: string, id: string) => void
@@ -172,6 +186,9 @@ export interface RecordStoreState {
 
   /** Queue a record for batch fetching */
   requestRecord: (recordId: RecordId) => void
+
+  /** Queue multiple records for batch fetching in a single store update */
+  requestRecords: (recordIds: RecordId[]) => void
 
   /** Process all pending items into a batch (called by provider) */
   /**
@@ -319,7 +336,6 @@ export const useRecordStore = create<RecordStoreState>()(
       loadingIds: new Set<RecordId>(),
       notFoundIds: new Set<RecordId>(),
       attemptedIds: new Set<RecordId>(),
-      batchTimer: null,
 
       // ─── RECORD ACTIONS ────────────────────────────────────────────
       // With immer: direct mutations, structural sharing preserved
@@ -350,6 +366,20 @@ export const useRecordStore = create<RecordStoreState>()(
           if (record) {
             // Direct mutation - immer handles immutability
             Object.assign(record, updates)
+          }
+        })
+      },
+
+      updateRecordsBatch: (entries) => {
+        if (entries.length === 0) return
+        set((state) => {
+          for (const entry of entries) {
+            const entityDefinitionId = getNormalizedDefinitionId(entry.entityDefinitionId)
+            const record = state.records[entityDefinitionId]?.get(entry.id)
+            if (record) {
+              // Direct mutation - immer handles immutability
+              Object.assign(record, entry.updates)
+            }
           }
         })
       },
@@ -437,18 +467,36 @@ export const useRecordStore = create<RecordStoreState>()(
         })
 
         // Schedule batch processing (single timer for all types)
-        if (!get().batchTimer) {
-          const timer = setTimeout(() => {
-            set((state) => {
-              state.batchTimer = null
-            })
-            // Provider will pick up via subscription to pendingFetchIds.size
-          }, BATCH_DELAY)
+        scheduleBatchTimer()
+      },
 
-          set((state) => {
-            state.batchTimer = timer
-          })
+      requestRecords: (rawRecordIds) => {
+        if (rawRecordIds.length === 0) return
+        const state = get()
+        const toQueue: RecordId[] = []
+
+        for (const rawRecordId of rawRecordIds) {
+          const recordId = getNormalizedRecordId(rawRecordId)
+          const { entityDefinitionId, entityInstanceId } = parseRecordId(recordId)
+
+          // Skip if already cached, pending, loading, or known not-found
+          if (state.records[entityDefinitionId]?.has(entityInstanceId)) continue
+          if (state.pendingFetchIds.has(recordId)) continue
+          if (state.loadingIds.has(recordId)) continue
+          if (state.notFoundIds.has(recordId)) continue
+
+          toQueue.push(recordId)
         }
+
+        if (toQueue.length === 0) return
+
+        set((state) => {
+          for (const recordId of toQueue) {
+            state.pendingFetchIds.add(recordId)
+          }
+        })
+
+        scheduleBatchTimer()
       },
 
       requestAccessRefresh: () => {
@@ -471,16 +519,7 @@ export const useRecordStore = create<RecordStoreState>()(
           for (const recordId of stale) state.pendingFetchIds.add(recordId)
         })
 
-        if (!get().batchTimer) {
-          const timer = setTimeout(() => {
-            set((state) => {
-              state.batchTimer = null
-            })
-          }, BATCH_DELAY)
-          set((state) => {
-            state.batchTimer = timer
-          })
-        }
+        scheduleBatchTimer()
       },
 
       startBatch: () => {
@@ -614,9 +653,9 @@ export const useRecordStore = create<RecordStoreState>()(
 
       clearAll: () => {
         // Clear any pending timer
-        const timer = get().batchTimer
-        if (timer) {
-          clearTimeout(timer)
+        if (batchTimer) {
+          clearTimeout(batchTimer)
+          batchTimer = null
         }
         set((state) => {
           state.records = {}
@@ -625,7 +664,6 @@ export const useRecordStore = create<RecordStoreState>()(
           state.loadingIds.clear()
           state.notFoundIds.clear()
           state.attemptedIds.clear()
-          state.batchTimer = null
         })
       },
     }))

@@ -1641,7 +1641,9 @@ export class UnifiedCrudHandler {
   ): Promise<void> {
     const fields = await this.getCustomFieldsCached(entityDefinitionId)
     const uniqueFields = fields.filter((f) => f.isUnique)
+    if (uniqueFields.length === 0) return
 
+    const checks: Array<{ field: (typeof uniqueFields)[number]; candidate: unknown }> = []
     for (const field of uniqueFields) {
       // 🛑 Values reach here keyed by fieldId OR by systemAttribute, and this
       // check has to accept both or it is a no-op for half its callers.
@@ -1674,8 +1676,15 @@ export class UnifiedCrudHandler {
       const candidates = Array.isArray(value) ? value : [value]
       for (const candidate of candidates) {
         if (candidate === undefined || candidate === null || candidate === '') continue
+        checks.push({ field, candidate })
+      }
+    }
 
-        const result = await checkUniqueValue({
+    if (checks.length === 0) return
+
+    const results = await Promise.all(
+      checks.map(({ field, candidate }) =>
+        checkUniqueValue({
           fieldId: field.id,
           value: candidate,
           organizationId: this.organizationId,
@@ -1683,16 +1692,22 @@ export class UnifiedCrudHandler {
           entityDefinitionId,
           excludeEntityId,
         })
+      )
+    )
 
-        if (result.isErr()) {
-          const violation = result.error
-          throw new UniqueValueConflictError({
-            message: `${field.name} must be unique: value already exists`,
-            conflictingValue: typeof candidate === 'string' ? candidate : String(candidate),
-            fieldId: field.id,
-            existingEntityId: violation.existingEntityId,
-          })
-        }
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i]
+      const check = checks[i]
+      if (!result || !check) continue
+      if (result.isErr()) {
+        const { field, candidate } = check
+        const violation = result.error
+        throw new UniqueValueConflictError({
+          message: `${field.name} must be unique: value already exists`,
+          conflictingValue: typeof candidate === 'string' ? candidate : String(candidate),
+          fieldId: field.id,
+          existingEntityId: violation.existingEntityId,
+        })
       }
     }
   }

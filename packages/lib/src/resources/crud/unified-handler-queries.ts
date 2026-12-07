@@ -348,6 +348,8 @@ export async function buildEntityInstanceQueryParts(
   groupKeyExpr?: SQL<unknown>
   /** Group order over an already-computed key; present exactly when `groupBy` was given. */
   groupOrderByKey?: (key: SQL<unknown>) => SQL<unknown>[]
+  /** Lateral/left joins needed to evaluate `groupKeyExpr` and `orderByClauses` once per row. */
+  groupJoins?: SQL<unknown>[]
   /** The resolved field universe, for callers that resolve more fields (aggregates). */
   context: EntityQueryContext
   /**
@@ -435,7 +437,13 @@ export async function buildEntityInstanceQueryParts(
     whereClause,
     orderByClauses,
     context,
-    ...(group ? { groupKeyExpr: group.keyExpr, groupOrderByKey: group.orderByKey } : {}),
+    ...(group
+      ? {
+          groupKeyExpr: group.keyExpr,
+          groupOrderByKey: group.orderByKey,
+          groupJoins: group.joins,
+        }
+      : {}),
     dropped: built.droppedConditions,
     allConditionsDropped: built.allConditionsDropped,
   }
@@ -728,7 +736,7 @@ export async function queryEntityInstanceIdsPaged(
 ): Promise<ListFilteredResult> {
   const { db, entityDefinitionId, organizationId, filters, sorting, limit, offset } = params
 
-  const { whereClause, orderByClauses, dropped, groupKeyExpr } =
+  const { whereClause, orderByClauses, dropped, groupKeyExpr, groupJoins } =
     await buildEntityInstanceQueryParts({
       organizationId,
       entityDefinitionId,
@@ -765,24 +773,57 @@ export async function queryEntityInstanceIdsPaged(
     ? [...orderByClauses, asc(schema.EntityInstance.id)]
     : [desc(schema.EntityInstance.createdAt), asc(schema.EntityInstance.id)]
 
-  // limit + 1: the extra row is a probe, never returned — its presence IS `hasMore`.
-  const idsQuery = db
-    .select(
-      groupKeyExpr
-        ? {
-            id: schema.EntityInstance.id,
-            groupKey: sql<string | null>`${groupKeyExpr}`.as('groupKey'),
-          }
-        : { id: schema.EntityInstance.id }
-    )
-    .from(schema.EntityInstance)
-    .where(baseWhere)
-    .orderBy(...finalOrderBy)
-    .limit(limit + 1)
-    .offset(offset)
+  // When grouping by a FieldValue-backed field, attach the lateral join(s) so
+  // SELECT, WHERE (`excludeGroupKeys`), and ORDER BY evaluate the lookup once
+  // per row instead of repeating correlated subqueries.
+  const hasGroupJoins = Boolean(groupJoins && groupJoins.length > 0)
 
+  // limit + 1: the extra row is a probe, never returned — its presence IS `hasMore`.
+  const idsQuery =
+    hasGroupJoins && groupKeyExpr && groupJoins
+      ? db
+          .execute(
+            sql`SELECT ${schema.EntityInstance.id} AS "id", ${groupKeyExpr} AS "groupKey"
+              FROM ${schema.EntityInstance} ${sql.join(groupJoins, sql` `)}
+              WHERE ${baseWhere}
+              ORDER BY ${sql.join(finalOrderBy, sql`, `)}
+              LIMIT ${limit + 1}
+              OFFSET ${offset}`
+          )
+          .then(
+            (r) =>
+              (r as unknown as { rows: Array<{ id: string; groupKey?: string | null }> }).rows ?? []
+          )
+      : db
+          .select(
+            groupKeyExpr
+              ? {
+                  id: schema.EntityInstance.id,
+                  groupKey: sql<string | null>`${groupKeyExpr}`.as('groupKey'),
+                }
+              : { id: schema.EntityInstance.id }
+          )
+          .from(schema.EntityInstance)
+          .where(baseWhere)
+          .orderBy(...finalOrderBy)
+          .limit(limit + 1)
+          .offset(offset)
+
+  // COUNT(*) only needs the lateral join when `excludeGroupKeys` references `_grp_fv` in WHERE.
+  const needsCountJoin = hasGroupJoins && Boolean(params.excludeGroupKeys?.length)
   const countQuery = params.includeTotal
-    ? db.select({ count: sql<number>`count(*)::int` }).from(schema.EntityInstance).where(baseWhere)
+    ? needsCountJoin && groupJoins
+      ? db
+          .execute(
+            sql`SELECT count(*)::int AS "count"
+              FROM ${schema.EntityInstance} ${sql.join(groupJoins, sql` `)}
+              WHERE ${baseWhere}`
+          )
+          .then((r) => (r as unknown as { rows: Array<{ count: number }> }).rows ?? [])
+      : db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(schema.EntityInstance)
+          .where(baseWhere)
     : undefined
 
   const [idsResult, countResult] = await Promise.all([idsQuery, countQuery])

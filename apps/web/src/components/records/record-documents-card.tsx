@@ -491,7 +491,7 @@ function GenerateEvidencePackButton({ recordId }: { recordId: RecordId }) {
   const utils = api.useUtils()
   const generate = api.return.generateEvidencePack.useMutation({
     onSuccess: () => {
-      void utils.record.invalidate()
+      void utils.record.getById.invalidate({ recordId })
     },
     onError: (error) => {
       toastError({ title: 'Error generating evidence pack', description: error.message })

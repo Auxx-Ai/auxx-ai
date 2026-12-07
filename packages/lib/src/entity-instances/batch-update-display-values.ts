@@ -2,7 +2,7 @@
 
 import { database, schema } from '@auxx/database'
 import { fromDatabase } from '@auxx/services/shared/utils'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { err, ok } from 'neverthrow'
 
 /**
@@ -34,31 +34,29 @@ export async function batchUpdateDisplayValues(input: BatchUpdateDisplayValuesIn
 
   let updated = 0
 
-  // Update in chunks to avoid parameter limits
+  // Update in chunks using a single set-based UPDATE ... FROM (VALUES ...) per chunk
   const entries = Array.from(updates.entries())
-  const CHUNK_SIZE = 100
+  const CHUNK_SIZE = 500
 
   for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
     const chunk = entries.slice(i, i + CHUNK_SIZE)
+    const values = chunk.map(([instanceId, value]) => sql`(${instanceId}::text, ${value}::text)`)
 
-    for (const [instanceId, value] of chunk) {
-      const result = await fromDatabase(
-        database
-          .update(schema.EntityInstance)
-          .set({ [column]: value })
-          .where(
-            and(
-              eq(schema.EntityInstance.id, instanceId),
-              eq(schema.EntityInstance.organizationId, organizationId)
-            )
-          ),
-        'batch-update-display-value'
-      )
+    const result = await fromDatabase(
+      database.execute(
+        sql`UPDATE "EntityInstance" AS ei
+          SET ${sql.identifier(column)} = v.val
+          FROM (VALUES ${sql.join(values, sql`, `)}) AS v(id, val)
+          WHERE ei.id = v.id AND ei."organizationId" = ${organizationId}`
+      ),
+      'batch-update-display-values'
+    )
 
-      if (result.isOk()) {
-        updated++
-      }
+    if (result.isErr()) {
+      return err(result.error)
     }
+
+    updated += result.value.rowCount ?? chunk.length
   }
 
   return ok({ updated })
