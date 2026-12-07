@@ -98,7 +98,7 @@ describe('field-value store notification budgets', () => {
 
     // Verify all 100 cells hydrated.
     expect(Object.keys(useFieldValueStore.getState().values)).toHaveLength(100)
-    // Batched updates: markFetching + startLoading + setValues (+ optional AI/managed batch) + finishLoading.
-    expect(notifications).toBeLessThanOrEqual(5)
+    // Batched updates: markFetching + setValues (no-op managed batch does not notify).
+    expect(notifications).toBeLessThanOrEqual(2)
   })
 })

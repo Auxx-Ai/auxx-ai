@@ -2,7 +2,7 @@
 
 'use client'
 
-import { useMemo } from 'react'
+import { useCallback } from 'react'
 import { api } from '~/trpc/react'
 
 /** The connector fields the source/lock badges need. */
@@ -22,32 +22,61 @@ export interface ResolvedConnector {
  * request so every owned/contributing cell and source badge shares one fetch.
  * The query only fires when a `connectorId` is present (the vast majority of
  * fields have none), so unmanaged grids pay nothing.
+ *
+ * Uses `select` so React Query's structural sharing skips re-renders unless
+ * this connector's projected fields actually change.
  */
 export function useConnector(
   connectorId: string | null | undefined
 ): ResolvedConnector | undefined {
+  const selectConnector = useCallback(
+    (
+      rows: Array<{
+        id: string
+        name: string
+        type: string
+        appInstallationId?: string | null
+      }>
+    ): ResolvedConnector | undefined => {
+      if (!connectorId) return undefined
+      const row = rows.find((c) => c.id === connectorId)
+      if (!row) return undefined
+      return {
+        id: row.id,
+        name: row.name,
+        type: row.type,
+        appInstallationId: row.appInstallationId ?? null,
+      }
+    },
+    [connectorId]
+  )
+
   const { data } = api.dataConnector.list.useQuery(undefined, {
     enabled: !!connectorId,
     staleTime: 5 * 60 * 1000,
+    select: selectConnector,
   })
 
-  return useMemo(() => {
-    if (!connectorId || !data) return undefined
-    const row = data.find((c) => c.id === connectorId)
-    if (!row) return undefined
-    return {
-      id: row.id,
-      name: row.name,
-      type: row.type,
-      appInstallationId: row.appInstallationId ?? null,
-    }
-  }, [connectorId, data])
+  return data
 }
 
 /**
  * Resolve a DataConnector's display name from its id for the field-lock badges.
- * Thin wrapper over {@link useConnector}.
+ * Uses `select` so subscribers only re-render when the resolved name string
+ * itself changes, not on unrelated updates to the connector list.
  */
 export function useConnectorName(connectorId: string | null | undefined): string | undefined {
-  return useConnector(connectorId)?.name
+  const selectName = useCallback(
+    (rows: Array<{ id: string; name: string }>): string | undefined =>
+      connectorId ? rows.find((c) => c.id === connectorId)?.name : undefined,
+    [connectorId]
+  )
+
+  const { data } = api.dataConnector.list.useQuery(undefined, {
+    enabled: !!connectorId,
+    staleTime: 5 * 60 * 1000,
+    select: selectName,
+  })
+
+  return data
 }

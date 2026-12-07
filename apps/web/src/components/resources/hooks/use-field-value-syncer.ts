@@ -139,7 +139,7 @@ export function useFieldValueSyncer(options: UseFieldValueSyncerOptions): Syncer
   // Loading state accessor
   const isValueLoading = useCallback((recordId: RecordId, fieldRef: FieldReference): boolean => {
     const { key } = buildCanonicalFieldValueKey(recordId, fieldRef)
-    return useFieldValueStore.getState().isKeyLoading(key)
+    return useFieldValueStore.getState().isKeyFetching(key)
   }, [])
 
   return { isFetching: false, getValue, isValueLoading }

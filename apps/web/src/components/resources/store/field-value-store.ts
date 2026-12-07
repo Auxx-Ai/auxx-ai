@@ -30,12 +30,6 @@ export type { FieldValueKey } from '@auxx/types/field'
  */
 export type StoredFieldValue = TypedFieldValue | TypedFieldValue[] | unknown
 
-/** Loading state for a fetch batch */
-interface LoadingBatch {
-  keys: Set<string>
-  timestamp: number
-}
-
 /** Pending optimistic update state */
 interface PendingUpdate {
   value: StoredFieldValue
@@ -62,9 +56,6 @@ interface PendingAiState {
 interface CustomFieldValueState {
   /** Cached values by composite key (use Record for Zustand reactivity) */
   values: Record<FieldValueKey, StoredFieldValue>
-
-  /** Keys currently being fetched (for dedup) - keyed by batch ID */
-  loadingBatches: Record<string, LoadingBatch>
 
   /** Timestamp of last update per key (for staleness checks) */
   updatedAt: Record<FieldValueKey, number>
@@ -169,12 +160,6 @@ interface CustomFieldValueState {
    */
   setManagedStatesBatch: (entries: Array<{ key: FieldValueKey; info: CellSyncInfo | null }>) => void
 
-  /** Mark a batch of keys as loading */
-  startLoading: (batchId: string, keys: FieldValueKey[]) => void
-
-  /** Clear loading state for a batch */
-  finishLoading: (batchId: string) => void
-
   /** Mark keys as being fetched (called when queued, cleared when values arrive) */
   markFetching: (keys: FieldValueKey[]) => void
 
@@ -210,9 +195,6 @@ interface CustomFieldValueState {
   // ─────────────────────────────────────────────────────────────────
   // GETTERS (for imperative access)
   // ─────────────────────────────────────────────────────────────────
-
-  /** Check if a key is currently being fetched (legacy - checks loadingBatches) */
-  isKeyLoading: (key: FieldValueKey) => boolean
 
   /** Check if a key is being fetched (checks fetchingKeys - use this for loading state) */
   isKeyFetching: (key: FieldValueKey) => boolean
@@ -297,7 +279,6 @@ export function fieldValueKeyMatchesField(key: FieldValueKey, fieldRef: FieldRef
 export const useFieldValueStore = create<CustomFieldValueState>()(
   subscribeWithSelector((set, get) => ({
     values: {},
-    loadingBatches: {},
     updatedAt: {},
     pendingUpdates: {},
     aiStates: {},
@@ -558,22 +539,6 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
       })
     },
 
-    startLoading: (batchId, keys) => {
-      set((state) => ({
-        loadingBatches: {
-          ...state.loadingBatches,
-          [batchId]: { keys: new Set(keys), timestamp: Date.now() },
-        },
-      }))
-    },
-
-    finishLoading: (batchId) => {
-      set((state) => {
-        const { [batchId]: _, ...rest } = state.loadingBatches
-        return { loadingBatches: rest }
-      })
-    },
-
     markFetching: (keys) => {
       set((state) => {
         const newFetchingKeys = { ...state.fetchingKeys }
@@ -718,7 +683,6 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
     clearAll: () => {
       set({
         values: {},
-        loadingBatches: {},
         updatedAt: {},
         pendingUpdates: {},
         aiStates: {},
@@ -730,14 +694,6 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
     },
 
     // ─── GETTERS ────────────────────────────────────────────────────
-
-    isKeyLoading: (key) => {
-      const { loadingBatches } = get()
-      for (const batch of Object.values(loadingBatches)) {
-        if (batch.keys.has(key)) return true
-      }
-      return false
-    },
 
     isKeyFetching: (key) => key in get().fetchingKeys,
 

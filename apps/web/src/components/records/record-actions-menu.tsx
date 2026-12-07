@@ -147,7 +147,56 @@ const TRIGGER_BY_SURFACE: Record<
  * selecting an item closes the menu, so a dialog mounted inside would be torn
  * down in the same tick it was opened.
  */
-export function RecordActionsMenu({
+export function RecordActionsMenu(props: RecordActionsMenuProps) {
+  const [hasOpened, setHasOpened] = React.useState(false)
+  const [mountedForDialog, setMountedForDialog] = React.useState(() => Boolean(props.shareOpen))
+
+  // A merged record is a tombstone — nothing here applies to it.
+  if ((props.record?.status as string | undefined) === 'MERGED') return null
+
+  // If controlled `shareOpen` becomes true (e.g. Shift+S shortcut before the
+  // menu was ever clicked), mount the content so `InstanceShareDialog` can open
+  // without popping open the dropdown itself.
+  if (props.shareOpen && !mountedForDialog) {
+    setMountedForDialog(true)
+  }
+
+  if (!hasOpened && !mountedForDialog) {
+    const trigger = TRIGGER_BY_SURFACE[props.surface]
+    return (
+      <Button
+        variant={trigger.variant}
+        size={trigger.size}
+        aria-label='More actions'
+        title='More actions'
+        aria-haspopup='menu'
+        aria-expanded={false}
+        data-state='closed'
+        className={cn(trigger.className)}
+        onClick={(e) => {
+          e.stopPropagation()
+          setHasOpened(true)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
+            e.stopPropagation()
+            setHasOpened(true)
+          }
+        }}>
+        <MoreVertical />
+      </Button>
+    )
+  }
+
+  return <RecordActionsMenuContent {...props} defaultOpen={hasOpened} />
+}
+
+interface RecordActionsMenuContentProps extends RecordActionsMenuProps {
+  defaultOpen?: boolean
+}
+
+function RecordActionsMenuContent({
   recordId,
   entityType,
   record,
@@ -160,7 +209,8 @@ export function RecordActionsMenu({
   shareOpen: controlledShareOpen,
   onShareOpenChange,
   children,
-}: RecordActionsMenuProps) {
+  defaultOpen = false,
+}: RecordActionsMenuContentProps) {
   const router = useRouter()
   const { entityDefinitionId, entityInstanceId } = parseRecordId(recordId)
   const { resource } = useResource(entityDefinitionId)
@@ -196,8 +246,6 @@ export function RecordActionsMenu({
     })
 
   const status = record?.status as string | undefined
-  // A merged record is a tombstone — nothing here applies to it.
-  if (status === 'MERGED') return null
   const isArchived = status === 'ARCHIVED'
 
   const trigger = TRIGGER_BY_SURFACE[surface]
@@ -214,7 +262,7 @@ export function RecordActionsMenu({
           pointer events. The label lives on `aria-label` instead, which is what
           names the button for assistive tech anyway, and matches the drawer's
           and the table row's kebabs — neither ever had one. */}
-      <DropdownMenu modal={false}>
+      <DropdownMenu modal={false} defaultOpen={defaultOpen}>
         <DropdownMenuTrigger asChild>
           <Button
             variant={trigger.variant}

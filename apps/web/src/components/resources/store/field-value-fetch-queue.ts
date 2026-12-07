@@ -4,7 +4,6 @@ import type { CellSyncInfo } from '@auxx/lib/data-connectors/client'
 import type { AiStatus, AiValueMetadata } from '@auxx/lib/realtime/client'
 import type { RecordId } from '@auxx/lib/resources/client'
 import { fieldRefToKey, isResourceFieldId, type ResourceFieldId } from '@auxx/types/field'
-import { generateId } from '@auxx/utils/generateId'
 import { buildCanonicalFieldValueKey, canonicalizeFieldRef } from '../utils/canonicalize-field-ref'
 import { getNormalizedRecordId, tryNormalizeRecordId } from '../utils/normalize-record-id'
 import { ensureCalcValue } from './calc-value-computer'
@@ -394,11 +393,6 @@ class FieldValueFetchQueue {
     { silent = false }: { silent?: boolean } = {}
   ) {
     const generation = this.generation
-    const keys = entriesToFetch.map((e) => e.key)
-    const batchId = generateId('batch')
-
-    // Mark as loading
-    if (!silent) useFieldValueStore.getState().startLoading(batchId, keys)
 
     // Partition by entity prefix so records from different entity definitions
     // enqueued in the same window never cross-multiply their fieldRefs or
@@ -538,10 +532,6 @@ class FieldValueFetchQueue {
       }
     } catch (error) {
       console.error('[FieldValueFetchQueue] Fetch failed:', error)
-    } finally {
-      if (!silent && generation === this.generation) {
-        useFieldValueStore.getState().finishLoading(batchId)
-      }
     }
   }
 

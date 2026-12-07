@@ -15,7 +15,7 @@ import { toastError } from '@auxx/ui/components/toast'
 import { cn } from '@auxx/ui/lib/utils'
 import { format } from 'date-fns'
 import { Lock, PauseCircle, RefreshCw, Unplug } from 'lucide-react'
-import type { MouseEvent, PointerEvent } from 'react'
+import { type MouseEvent, type PointerEvent, useState } from 'react'
 import { Tooltip } from '~/components/global/tooltip'
 import { useConnectorName } from '~/components/resources/hooks/use-connector-name'
 import { useFieldValueStore } from '~/components/resources/store/field-value-store'
@@ -144,20 +144,8 @@ function stopCellEditing(e: MouseEvent | PointerEvent) {
   e.stopPropagation()
 }
 
-function ContributingBadge({
-  sync,
-  recordId,
-  fieldId,
-  multi,
-  className,
-}: Omit<ContributingBadgeProps, 'mode'>) {
-  const name = useConnectorName(sync.connectorId)
-  const who = name ?? 'a data connector'
-  const setManagedState = useFieldValueStore((s) => s.setManagedState)
-  const setFieldPin = api.dataConnector.setFieldPin.useMutation()
-
+function buildContributingCopy(sync: CellSyncInfo, who: string, multi?: boolean): string {
   const removed = sync.removedUpstreamAt ?? null
-  const Icon = removed ? Unplug : STATE_ICON[sync.state]
   const stateCopy =
     sync.state === 'paused'
       ? `Sync paused for this field, ${who} will not change it`
@@ -166,28 +154,60 @@ function ContributingBadge({
         : multi
           ? `Some values synced by ${who}, other values are kept`
           : `Synced by ${who}, may be overwritten on the next sync`
-  const content = removed
+  return removed
     ? `${removedUpstreamLabel(removed)}, ${who} no longer has this record. ${stateCopy}`
     : stateCopy
+}
 
-  const icon = (
+function ContributingIcon({
+  sync,
+  label,
+  className,
+}: {
+  sync: CellSyncInfo
+  label: string
+  className?: string
+}) {
+  const removed = sync.removedUpstreamAt ?? null
+  const Icon = removed ? Unplug : STATE_ICON[sync.state]
+  return (
     <Icon
       className={cn(
         'size-3 shrink-0',
         removed ? 'text-red-500' : STATE_COLOR[sync.state],
         className
       )}
-      aria-label={content}
+      aria-label={label}
     />
   )
+}
 
-  if (!recordId || !fieldId) {
-    return (
-      <Tooltip content={content} side='top'>
-        {icon}
-      </Tooltip>
-    )
-  }
+interface ContributingBadgeMenuProps {
+  sync: CellSyncInfo
+  recordId: RecordId
+  fieldId: FieldId
+  multi?: boolean
+  className?: string
+}
+
+/**
+ * Interactive dropdown menu + mutation + connector-name subscription, mounted
+ * lazily on first click so idle synced table cells incur zero QueryObservers,
+ * MutationObservers, or Radix menu/tooltip trees.
+ */
+function ContributingBadgeMenu({
+  sync,
+  recordId,
+  fieldId,
+  multi,
+  className,
+}: ContributingBadgeMenuProps) {
+  const name = useConnectorName(sync.connectorId)
+  const who = name ?? 'a data connector'
+  const setManagedState = useFieldValueStore((s) => s.setManagedState)
+  const setFieldPin = api.dataConnector.setFieldPin.useMutation()
+
+  const content = buildContributingCopy(sync, who, multi)
 
   const setPinned = (pinned: boolean) => {
     setFieldPin.mutate(
@@ -215,7 +235,7 @@ function ContributingBadge({
   }
 
   return (
-    <DropdownMenu>
+    <DropdownMenu defaultOpen>
       <Tooltip content={content} side='top' allowInteraction>
         <DropdownMenuTrigger asChild>
           <button
@@ -224,7 +244,7 @@ function ContributingBadge({
             aria-label={content}
             onClick={stopCellEditing}
             onPointerDown={stopCellEditing}>
-            {icon}
+            <ContributingIcon sync={sync} label={content} className={className} />
           </button>
         </DropdownMenuTrigger>
       </Tooltip>
@@ -252,5 +272,54 @@ function ContributingBadge({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+function ContributingBadge({
+  sync,
+  recordId,
+  fieldId,
+  multi,
+  className,
+}: Omit<ContributingBadgeProps, 'mode'>) {
+  const [hasInteracted, setHasInteracted] = useState(false)
+
+  if (hasInteracted && recordId && fieldId) {
+    return (
+      <ContributingBadgeMenu
+        sync={sync}
+        recordId={recordId}
+        fieldId={fieldId}
+        multi={multi}
+        className={className}
+      />
+    )
+  }
+
+  const content = buildContributingCopy(sync, 'a data connector', multi)
+
+  if (!recordId || !fieldId) {
+    return (
+      <span className='inline-flex shrink-0 items-center' title={content}>
+        <ContributingIcon sync={sync} label={content} className={className} />
+      </span>
+    )
+  }
+
+  return (
+    <button
+      type='button'
+      title={content}
+      className='inline-flex shrink-0 items-center rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring'
+      aria-label={content}
+      aria-haspopup='menu'
+      aria-expanded={false}
+      onClick={(e) => {
+        stopCellEditing(e)
+        setHasInteracted(true)
+      }}
+      onPointerDown={stopCellEditing}>
+      <ContributingIcon sync={sync} label={content} className={className} />
+    </button>
   )
 }
