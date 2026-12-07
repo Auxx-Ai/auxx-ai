@@ -17,7 +17,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { database, schema } from '@auxx/database'
-import { createFieldValueContext, FieldValueService } from '@auxx/lib/field-values'
+import { FieldValueService } from '@auxx/lib/field-values'
 import { UnifiedCrudHandler } from '@auxx/lib/resources'
 import type { FieldReference } from '@auxx/types/field'
 import type { RecordId } from '@auxx/types/resource'
@@ -185,9 +185,8 @@ async function main() {
 
   const recordIds = bestDef.instanceIds.map((id) => `${bestDef!.id}:${id}` as RecordId)
   const directRefs = directFields.map((f) => `${bestDef!.id}:${f.id}` as FieldReference)
-  const ctx = createFieldValueContext(orgId, undefined, database)
-  const fvService = new FieldValueService(ctx)
-  const handler = new UnifiedCrudHandler(database, orgId)
+  const fvService = new FieldValueService(orgId, undefined, database)
+  const handler = new UnifiedCrudHandler(orgId)
 
   const results: BaselineSnapshot = {}
 
@@ -215,22 +214,32 @@ async function main() {
   const sortField = directFields[0]
   if (sortField) {
     results['listFiltered:sorted'] = await measure(async () => {
-      const res = await handler.listFiltered({
+      const res: any = await handler.listFiltered({
         entityDefinitionId: bestDef!.id,
         limit: 50,
         sorting: [{ field: sortField.id, direction: 'asc' }],
       })
-      return { rows: res.records.length }
+      return { rows: res.items?.length ?? res.recordIds?.length ?? res.records?.length ?? 0 }
     })
+  }
 
-    results['listFiltered:grouped'] = await measure(async () => {
-      const res = await handler.listFiltered({
-        entityDefinitionId: bestDef!.id,
-        limit: 50,
-        groupBy: { fieldId: sortField.id, direction: 'asc' },
+  const groupCandidates = fields.filter((f) =>
+    ['SINGLE_SELECT', 'CHECKBOX', 'ACTOR', 'RELATIONSHIP'].includes(f.type)
+  )
+  for (const groupField of groupCandidates) {
+    try {
+      results['listFiltered:grouped'] = await measure(async () => {
+        const res: any = await handler.listFiltered({
+          entityDefinitionId: bestDef!.id,
+          limit: 50,
+          groupBy: { fieldId: groupField.id, direction: 'asc' },
+        })
+        return { rows: res.items?.length ?? res.recordIds?.length ?? res.records?.length ?? 0 }
       })
-      return { rows: res.records.length }
-    })
+      break
+    } catch {
+      // Skip non-groupable candidates (e.g. multi-valued relationships)
+    }
   }
 
   console.log(

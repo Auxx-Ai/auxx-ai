@@ -68,7 +68,12 @@ const AMOUNT = toResourceFieldId(DEF, 'amount')
 
 /** Drizzle stand-in: records select shape, where and orderBy per chain; each chain is a thenable. */
 function fakeDb(...results: unknown[][]) {
-  const calls: Array<{ select: Record<string, unknown>; where?: SQL; orderBy?: SQL[] }> = []
+  const calls: Array<{
+    select?: Record<string, unknown>
+    where?: SQL
+    orderBy?: SQL[]
+    rawSql?: SQL
+  }> = []
   const chain = (select: Record<string, unknown>, result: unknown[]) => {
     const call: (typeof calls)[number] = { select }
     calls.push(call)
@@ -91,7 +96,13 @@ function fakeDb(...results: unknown[][]) {
   }
   let n = 0
   return {
-    db: { select: (s: Record<string, unknown>) => chain(s, results[n++] ?? []) } as never,
+    db: {
+      select: (s: Record<string, unknown>) => chain(s, results[n++] ?? []),
+      execute: (q: SQL) => {
+        calls.push({ rawSql: q })
+        return Promise.resolve({ rows: results[n++] ?? [] })
+      },
+    } as never,
     calls,
   }
 }
@@ -136,14 +147,17 @@ describe('queryEntityInstanceIdsPaged — group keys', () => {
     })
     expect(r).toMatchObject({ ids: ['r1', 'r2'], groupKeys: ['opt_a', null], hasMore: true })
     expect(r.total).toBe(3)
-    expect(Object.keys(calls[0]!.select)).toEqual(['id', 'groupKey'])
+    const pageSql = render(calls[0]!.rawSql)!.sql
+    expect(pageSql).toContain('AS "id"')
+    expect(pageSql).toContain('AS "groupKey"')
+    expect(pageSql).toContain('LEFT JOIN LATERAL')
   })
 
   it('has no groupKeys without groupBy', async () => {
     const { db, calls } = fakeDb([{ id: 'r1' }])
     const r = await queryEntityInstanceIdsPaged({ ...base, db })
     expect(r).toEqual({ ids: ['r1'], hasMore: false })
-    expect(Object.keys(calls[0]!.select)).toEqual(['id'])
+    expect(Object.keys(calls[0]!.select!)).toEqual(['id'])
   })
 
   it('excludeGroupKeys narrows the page and the total through the shared WHERE', async () => {
@@ -155,12 +169,13 @@ describe('queryEntityInstanceIdsPaged — group keys', () => {
       groupBy: { fieldId: STATUS },
       excludeGroupKeys: ['opt_b', '__empty__'],
     })
-    const page = render(calls[0]!.where)!
-    const count = render(calls[1]!.where)!
+    const page = render(calls[0]!.rawSql)!
+    const count = render(calls[1]!.rawSql)!
     expect(page.sql).toContain('IS NOT NULL AND NOT (')
     expect(page.sql).toContain('= ANY(ARRAY[')
     expect(page.params).toContain('opt_b')
-    expect(count).toEqual(page)
+    expect(count.sql).toContain('IS NOT NULL AND NOT (')
+    expect(count.params).toContain('opt_b')
   })
 
   it('orders by group rank, group key, the sort, then id', async () => {
@@ -171,23 +186,22 @@ describe('queryEntityInstanceIdsPaged — group keys', () => {
       sorting: [{ id: AMOUNT, desc: true }],
       groupBy: { fieldId: STATUS, desc: true },
     })
-    const order = calls[0]!.orderBy!.map((o) => render(o)!.sql)
-    expect(order).toHaveLength(4)
-    expect(order[0]).toMatch(/^array_position\(ARRAY\[/)
-    expect(order[0]).toMatch(/DESC NULLS LAST$/)
-    expect(order[1]).toMatch(/"FieldValue"."optionId"[\s\S]*\)::text DESC NULLS LAST$/)
-    expect(order[2]).toContain('"FieldValue"."valueNumber"')
-    expect(order[3]).toBe('"EntityInstance"."id" asc')
+    const full = render(calls[0]!.rawSql)!.sql
+    const rankIdx = full.indexOf('array_position(ARRAY[')
+    const keyIdx = full.indexOf('("_grp_fv"."val")::text DESC NULLS LAST')
+    const sortIdx = full.indexOf('"FieldValue"."valueNumber"')
+    const idIdx = full.indexOf('"EntityInstance"."id" asc')
+    expect(rankIdx).toBeGreaterThan(-1)
+    expect(keyIdx).toBeGreaterThan(rankIdx)
+    expect(sortIdx).toBeGreaterThan(keyIdx)
+    expect(idIdx).toBeGreaterThan(sortIdx)
   })
 
   it('grouped without a sort falls back to newest first inside each group', async () => {
     const { db, calls } = fakeDb([])
     await queryEntityInstanceIdsPaged({ ...base, db, groupBy: { fieldId: STATUS } })
-    const order = calls[0]!.orderBy!.map((o) => render(o)!.sql)
-    expect(order.slice(2)).toEqual([
-      '"EntityInstance"."createdAt" desc',
-      '"EntityInstance"."id" asc',
-    ])
+    const full = render(calls[0]!.rawSql)!.sql
+    expect(full).toContain('"EntityInstance"."createdAt" desc, "EntityInstance"."id" asc')
   })
 
   it('refuses an ineligible group field', async () => {
@@ -210,14 +224,15 @@ describe('queryEntityInstanceIdsPaged — ungrouped SQL is unchanged', () => {
       includeTotal: true,
       sorting: [{ id: AMOUNT, desc: false }],
     })
-    expect(Object.keys(calls[0]!.select)).toEqual(['id'])
+    expect(Object.keys(calls[0]!.select!)).toEqual(['id'])
     expect(render(calls[0]!.where)!.sql).toBe(WHERE)
     expect(render(calls[1]!.where)!.sql).toBe(WHERE)
     expect(render(calls[0]!.orderBy)!.sql).toBe(
       `(
       SELECT "FieldValue"."valueNumber"
       FROM "FieldValue"
-      WHERE "FieldValue"."entityId" = "EntityInstance"."id"
+      WHERE "FieldValue"."organizationId" = "EntityInstance"."organizationId"
+        AND "FieldValue"."entityId" = "EntityInstance"."id"
         AND "FieldValue"."fieldId" = $1
       ORDER BY "FieldValue"."sortKey" ASC
       LIMIT 1
@@ -236,7 +251,7 @@ describe('queryEntityInstanceIdsPaged — ungrouped SQL is unchanged', () => {
       timezone: 'UTC',
     })
     for (const { calls } of [plain, withExclude]) {
-      expect(Object.keys(calls[0]!.select)).toEqual(['id'])
+      expect(Object.keys(calls[0]!.select!)).toEqual(['id'])
       expect(render(calls[0]!.where)!.sql).toBe(WHERE)
       expect(render(calls[0]!.orderBy)!.sql).toBe(
         '"EntityInstance"."createdAt" desc, "EntityInstance"."id" asc'

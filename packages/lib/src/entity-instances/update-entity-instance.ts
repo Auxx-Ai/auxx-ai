@@ -11,6 +11,88 @@ import { withAccountingCommitLock } from '../accounting/ledger/post/accounting-c
 // node:async_hooks, so no runtime cycle this way.
 import { getAmbientWriteDb, getAmbientWriteSession } from '../resources/crud/write-session-als'
 
+/**
+ * `EntityDefinition.entityType` slugs that participate in accounting, ledger
+ * posting, money movement, purchasing/sales documents, or inventory/COGS
+ * valuation. Mutations (archive/restore/delete) on these types acquire the
+ * per-org {@link withAccountingCommitLock}; non-accounting entities (contacts,
+ * companies, tickets, threads, meetings, articles, custom entities, etc.) skip
+ * the org-wide advisory lock.
+ */
+export const ACCOUNTING_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  // Sales & billing documents
+  'invoice',
+  'order',
+  'quote',
+  'work_order',
+  'line_item',
+  'credit_memo',
+  'credit_memo_line',
+  'credit_memo_application',
+  'tax_line',
+  // Purchasing documents
+  'purchase_order',
+  'purchase_order_line',
+  'vendor_bill',
+  'vendor_bill_line',
+  'vendor_credit',
+  'vendor_credit_line',
+  'vendor_credit_application',
+  // General ledger
+  'gl_account',
+  'journal_entry',
+  'journal_entry_line',
+  // Money, banking & payouts
+  'customer_transaction',
+  'processor_balance_entry',
+  'bank_deposit',
+  'payout',
+  'bank_account',
+  'bank_transaction',
+  'payment_gateway',
+  // Inventory, fulfillment & returns (stock movements / COGS)
+  'part',
+  'product',
+  'vendor_part',
+  'subpart',
+  'fulfillment',
+  'fulfillment_line',
+  'return',
+  'return_line',
+  'return_part_line',
+])
+
+const ACCOUNTING_ENTITY_TYPE_LIST = [...ACCOUNTING_ENTITY_TYPES]
+
+/** Whether an entity type participates in accounting and requires the org commit lock. */
+export function isAccountingEntityType(entityType: string | null | undefined): boolean {
+  return entityType != null && ACCOUNTING_ENTITY_TYPES.has(entityType)
+}
+
+async function hasAccountingEntity(
+  db: Transaction,
+  organizationId: string,
+  ids: readonly string[]
+): Promise<boolean> {
+  if (ids.length === 0 || typeof db.select !== 'function') return false
+  const rows = await db
+    .select({ id: schema.EntityInstance.id })
+    .from(schema.EntityInstance)
+    .innerJoin(
+      schema.EntityDefinition,
+      eq(schema.EntityDefinition.id, schema.EntityInstance.entityDefinitionId)
+    )
+    .where(
+      and(
+        inArray(schema.EntityInstance.id, [...ids]),
+        eq(schema.EntityInstance.organizationId, organizationId),
+        inArray(schema.EntityDefinition.entityType, ACCOUNTING_ENTITY_TYPE_LIST)
+      )
+    )
+    .limit(1)
+  return rows.length > 0
+}
+
 /** Parameters for updating an entity instance */
 export interface UpdateEntityInstanceParams {
   id: string
@@ -34,7 +116,9 @@ export async function updateEntityInstance(params: UpdateEntityInstanceParams) {
 
 async function updateEntityInstanceInTx(params: UpdateEntityInstanceParams & { db: Transaction }) {
   const { id, organizationId, data, db } = params
-  await withAccountingCommitLock(db, organizationId)
+  if (await hasAccountingEntity(db, organizationId, [id])) {
+    await withAccountingCommitLock(db, organizationId)
+  }
 
   const now = new Date()
   const updateData: Record<string, unknown> = {
@@ -123,7 +207,9 @@ async function archiveEntityInstancesInTx(
   const { organizationId, db } = params
   const ids = [...new Set(params.ids)]
   if (ids.length === 0) return ok([] as string[])
-  await withAccountingCommitLock(db, organizationId)
+  if (await hasAccountingEntity(db, organizationId, ids)) {
+    await withAccountingCommitLock(db, organizationId)
+  }
 
   const now = new Date()
   const updateData: Record<string, unknown> = { updatedAt: now, archivedAt: now }

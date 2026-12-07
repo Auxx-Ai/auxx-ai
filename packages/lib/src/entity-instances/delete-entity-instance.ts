@@ -10,6 +10,7 @@ import { releaseRecordFileAssets } from '../files/assets/release-record-assets'
 import type { DeleteMovementsForInput } from '../inventory/movements/delete-movements'
 import type { StockMovementTouched } from '../inventory/movements/types'
 import { sweepResourceAccessForInstances } from '../resource-access/sweep-instances'
+import { isAccountingEntityType } from './update-entity-instance'
 
 /** Parameters for deleting an entity instance */
 export interface DeleteEntityInstanceParams {
@@ -117,7 +118,6 @@ export async function deleteEntityInstances(params: DeleteEntityInstancesParams)
 
     const result = await fromDatabase(
       db.transaction(async (tx) => {
-        await withAccountingCommitLock(tx, organizationId)
         // The dead records' `entityType` drives the dependent display-name
         // cascade inside the sweep. Read before the delete; an id that resolves
         // to nothing (wrong org, or already gone) still joins the `null` group
@@ -139,6 +139,10 @@ export async function deleteEntityInstances(params: DeleteEntityInstancesParams)
               eq(schema.EntityInstance.organizationId, organizationId)
             )
           )
+
+        if (targets.some((target) => isAccountingEntityType(target.entityType))) {
+          await withAccountingCommitLock(tx, organizationId)
+        }
 
         // The table's parent FKs are `no action`: the movements go first, and their surviving parts
         // and lines are settled below, once this chunk has committed. Lazy: this module sits under the

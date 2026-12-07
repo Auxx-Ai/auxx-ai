@@ -78,13 +78,14 @@ export async function checkUniqueValue(
 
   // Build the value match condition - check text and number columns
   // (unique fields are typically TEXT, EMAIL, NUMBER, etc.)
-  const valueMatchCondition = or(
-    eq(schema.FieldValue.valueText, valueStr),
-    // For numbers, try parsing the string
-    !Number.isNaN(parseFloat(valueStr))
-      ? eq(schema.FieldValue.valueNumber, parseFloat(valueStr))
-      : sql`false`
-  )
+  const trimmed = valueStr.trim()
+  const isStrictNumber = trimmed !== '' && Number.isFinite(Number(trimmed))
+  const valueMatchCondition = isStrictNumber
+    ? or(
+        eq(schema.FieldValue.valueText, valueStr),
+        eq(schema.FieldValue.valueNumber, Number(trimmed))
+      )
+    : eq(schema.FieldValue.valueText, valueStr)
 
   // All entity types (including contact and ticket) now use EntityInstance.
   // The entityDefinitionId filter scopes to the correct entity type.
@@ -155,6 +156,7 @@ export async function checkExistingDuplicates(
     WHERE fv."fieldId" = ${fieldId}
       AND fv."organizationId" = ${organizationId}
       AND ei."entityDefinitionId" = ${effectiveEntityDefId}
+      AND ei."archivedAt" IS NULL
       AND (fv."valueText" IS NOT NULL OR fv."valueNumber" IS NOT NULL)
     GROUP BY COALESCE(fv."valueText", fv."valueNumber"::text)
     HAVING COUNT(*) > 1

@@ -1,7 +1,7 @@
 // packages/lib/src/custom-fields/find-by-unique-value.ts
 
 import { database, schema } from '@auxx/database'
-import { and, eq, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or } from 'drizzle-orm'
 import { ok, type Result } from 'neverthrow'
 
 /**
@@ -58,13 +58,14 @@ export async function findByUniqueValue(
 
   // Build the value match condition - check text and number columns
   // (unique fields are typically TEXT, EMAIL, NUMBER, etc.)
-  const valueMatchCondition = or(
-    eq(schema.FieldValue.valueText, valueStr),
-    // For numbers, try parsing the string
-    !Number.isNaN(parseFloat(valueStr))
-      ? eq(schema.FieldValue.valueNumber, parseFloat(valueStr))
-      : sql`false`
-  )
+  const trimmed = valueStr.trim()
+  const isStrictNumber = trimmed !== '' && Number.isFinite(Number(trimmed))
+  const valueMatchCondition = isStrictNumber
+    ? or(
+        eq(schema.FieldValue.valueText, valueStr),
+        eq(schema.FieldValue.valueNumber, Number(trimmed))
+      )
+    : eq(schema.FieldValue.valueText, valueStr)
 
   // All entity types (including contact and ticket) now use EntityInstance.
   // The entityDefinitionId filter scopes to the correct entity type.
@@ -79,6 +80,7 @@ export async function findByUniqueValue(
         eq(schema.FieldValue.fieldId, fieldId),
         eq(schema.FieldValue.organizationId, organizationId),
         eq(schema.EntityInstance.entityDefinitionId, effectiveEntityDefId),
+        isNull(schema.EntityInstance.archivedAt),
         valueMatchCondition
       )
     )

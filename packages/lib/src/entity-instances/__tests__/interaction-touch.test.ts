@@ -119,18 +119,38 @@ vi.mock('@auxx/database', async () => {
           for (const id of ids) {
             const row = h.entities.get(id)
             if (!row) continue
+            const extractDate = (v: unknown): Date | null => {
+              if (v instanceof Date) return v
+              if (Array.isArray(v)) {
+                for (const item of v) {
+                  if (item instanceof Date) return item
+                }
+              }
+              return null
+            }
+            const extractMessageId = (v: unknown): string | null => {
+              if (typeof v === 'string') return v
+              if (Array.isArray(v)) {
+                for (const item of v) {
+                  if (typeof item === 'string') return item
+                }
+              }
+              return null
+            }
             if ('firstInteractionAt' in vals) {
-              const at = vals.firstInteractionAt as Date
-              if (row.firstInteractionAt === null || row.firstInteractionAt > at) {
+              const at = extractDate(vals.firstInteractionAt)
+              const msgId = extractMessageId(vals.firstInteractionMessageId)
+              if (at && (row.firstInteractionAt === null || row.firstInteractionAt > at)) {
                 row.firstInteractionAt = at
-                row.firstInteractionMessageId = vals.firstInteractionMessageId as string
+                row.firstInteractionMessageId = msgId
               }
             }
             if ('lastInteractionAt' in vals) {
-              const at = vals.lastInteractionAt as Date
-              if (row.lastInteractionAt === null || row.lastInteractionAt < at) {
+              const at = extractDate(vals.lastInteractionAt)
+              const msgId = extractMessageId(vals.lastInteractionMessageId)
+              if (at && (row.lastInteractionAt === null || row.lastInteractionAt < at)) {
                 row.lastInteractionAt = at
-                row.lastInteractionMessageId = vals.lastInteractionMessageId as string
+                row.lastInteractionMessageId = msgId
               }
             }
           }
