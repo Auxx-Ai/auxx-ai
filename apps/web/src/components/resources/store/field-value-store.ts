@@ -131,6 +131,18 @@ interface CustomFieldValueState {
   ) => void
 
   /**
+   * Apply confirmed AI markers to multiple cells in a single store update.
+   * `status=null` clears the marker; otherwise sets status + metadata.
+   */
+  setAiStatesBatch: (
+    entries: Array<{
+      key: FieldValueKey
+      status: AiStatus | null
+      metadata?: AiValueMetadata | null
+    }>
+  ) => void
+
+  /**
    * Optimistically set an AI marker while a stage-1 mutation is in flight.
    * Stores the previous marker so `rollbackAiState` can restore it if the
    * mutation errors.
@@ -151,6 +163,11 @@ interface CustomFieldValueState {
    * clears it; otherwise records the connector id, state and overwrite flag.
    */
   setManagedState: (key: FieldValueKey, info: CellSyncInfo | null) => void
+
+  /**
+   * Apply contributing data-connector sync states to multiple cells in a single store update.
+   */
+  setManagedStatesBatch: (entries: Array<{ key: FieldValueKey; info: CellSyncInfo | null }>) => void
 
   /** Mark a batch of keys as loading */
   startLoading: (batchId: string, keys: FieldValueKey[]) => void
@@ -387,11 +404,25 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
         const pending = state.pendingUpdates[key]
         if (!pending) return state
 
+        const now = Date.now()
         const { [key]: _, ...restPending } = state.pendingUpdates
+        const newValues: Record<FieldValueKey, StoredFieldValue> = {
+          ...state.values,
+          [key]: pending.original,
+        }
+        const newUpdatedAt: Record<FieldValueKey, number> = { ...state.updatedAt, [key]: now }
+
+        // Recompute dependent CALC values from the restored original value
+        const calcValues = computeDependentCalcValues([key], newValues)
+        for (const [calcKey, calcValue] of Object.entries(calcValues)) {
+          newValues[calcKey as FieldValueKey] = calcValue
+          newUpdatedAt[calcKey as FieldValueKey] = now
+        }
+
         return {
-          values: { ...state.values, [key]: pending.original },
+          values: newValues,
           pendingUpdates: restPending,
-          updatedAt: { ...state.updatedAt, [key]: Date.now() },
+          updatedAt: newUpdatedAt,
         }
       })
     },
@@ -411,6 +442,27 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
             [key]: { status, metadata: metadata ?? undefined },
           },
         }
+      })
+    },
+
+    setAiStatesBatch: (entries) => {
+      if (entries.length === 0) return
+      set((state) => {
+        let next: Record<FieldValueKey, AiCellState> | null = null
+        for (const { key, status, metadata } of entries) {
+          const current = (next ?? state.aiStates)[key]
+          if (status === null) {
+            if (current === undefined) continue
+            if (!next) next = { ...state.aiStates }
+            delete next[key]
+          } else {
+            const nextMeta = metadata ?? undefined
+            if (current && current.status === status && current.metadata === nextMeta) continue
+            if (!next) next = { ...state.aiStates }
+            next[key] = { status, metadata: nextMeta }
+          }
+        }
+        return next ? { aiStates: next } : state
       })
     },
 
@@ -476,6 +528,33 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
           return state
         }
         return { managedStates: { ...state.managedStates, [key]: info } }
+      })
+    },
+
+    setManagedStatesBatch: (entries) => {
+      if (entries.length === 0) return
+      set((state) => {
+        let next: Record<FieldValueKey, CellSyncInfo> | null = null
+        for (const { key, info } of entries) {
+          const current = (next ?? state.managedStates)[key]
+          if (info === null) {
+            if (current === undefined) continue
+            if (!next) next = { ...state.managedStates }
+            delete next[key]
+          } else {
+            if (
+              current &&
+              current.connectorId === info.connectorId &&
+              current.state === info.state &&
+              current.willOverwrite === info.willOverwrite
+            ) {
+              continue
+            }
+            if (!next) next = { ...state.managedStates }
+            next[key] = info
+          }
+        }
+        return next ? { managedStates: next } : state
       })
     },
 

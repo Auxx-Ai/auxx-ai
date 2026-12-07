@@ -20,4 +20,18 @@ export {
 export { getTestDb } from './globals'
 export type { TestDatabase } from './globals.d'
 // Test helpers
-export { createTestContext, expectRecordCount, truncateTable, truncateTables } from './helpers'
+export type {
+  ExplainAnalyzeResult,
+  SqlCensusResult,
+  SqlPatternStat,
+  SqlQueryRecord,
+} from './helpers'
+export {
+  createTestContext,
+  expectRecordCount,
+  explainAnalyze,
+  measureQueries,
+  normalizeSql,
+  truncateTable,
+  truncateTables,
+} from './helpers'

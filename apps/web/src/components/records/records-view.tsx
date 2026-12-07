@@ -252,8 +252,6 @@ export function RecordsView({ slug, basePath, pageActions }: RecordsViewProps) {
     [searchConditions]
   )
 
-  const fieldMap = useResourceStore((state) => state.fieldMap)
-
   // Stable callbacks shared with the operations hook
   const handleOperationsDrawerClose = useCallback(() => {
     setSelectedInstanceId(null)
@@ -546,7 +544,7 @@ export function RecordsView({ slug, basePath, pageActions }: RecordsViewProps) {
 
     // Path columns come back non-updatable — see `resolveColumnField`.
     const resolveField = (columnId: string): ResourceField | null =>
-      resolveColumnField(fieldMap, columnId)
+      resolveColumnField(useResourceStore.getState().fieldMap, columnId)
 
     return {
       enabled: true,
@@ -869,7 +867,6 @@ export function RecordsView({ slug, basePath, pageActions }: RecordsViewProps) {
     }
   }, [
     entityDefinitionId,
-    fieldMap,
     saveBulkMultipleFields,
     runAiBulkGenerate,
     canEdit,

@@ -637,6 +637,7 @@ function replaceConflictUpdate() {
       relatedEntityDefinitionId: sql`excluded."relatedEntityDefinitionId"`,
       actorId: sql`excluded."actorId"`,
       aiStatus: sql`excluded."aiStatus"`,
+      managedByConnectorId: sql`excluded."managedByConnectorId"`,
       updatedAt: new Date(),
     },
   }
@@ -4075,18 +4076,24 @@ async function setBulkValuesUnguarded(
   // bare `publishEvents: false`: B-16 is a site that suppressed every door while
   // claiming an aggregator that did not exist, and only a named one is checkable.
   const absorbedCtx = { ...ctx, session: absorbedSession('setBulkValues', ctx.session) }
-  const results = await Promise.allSettled(
-    recordIds.map((recordId) =>
-      setValuesForEntity(absorbedCtx, {
-        recordId,
-        values: validValues,
-        skipInverseSync: true, // Bulk sync handled separately below
-        skipSearchTextRefresh: true, // One batched recompute below, not one per record
-        skipInstanceStamp: true, // One batched D-7 stamp below, not one per record
-        preloadedSetRows: bulkSetRows ?? undefined, // Op-wide guard pre-read (§3B)
-      })
+  const BULK_CONCURRENCY = 20
+  const results: Array<PromiseSettledResult<SetValuesResult[]>> = []
+  for (let i = 0; i < recordIds.length; i += BULK_CONCURRENCY) {
+    const chunk = recordIds.slice(i, i + BULK_CONCURRENCY)
+    const chunkResults = await Promise.allSettled(
+      chunk.map((recordId) =>
+        setValuesForEntity(absorbedCtx, {
+          recordId,
+          values: validValues,
+          skipInverseSync: true, // Bulk sync handled separately below
+          skipSearchTextRefresh: true, // One batched recompute below, not one per record
+          skipInstanceStamp: true, // One batched D-7 stamp below, not one per record
+          preloadedSetRows: bulkSetRows ?? undefined, // Op-wide guard pre-read (§3B)
+        })
+      )
     )
-  )
+    results.push(...chunkResults)
+  }
 
   // One batched D-7 watermark stamp for every record with a real change
   // (query-reduction plan §3C) — the per-record stamps were suppressed
@@ -4183,7 +4190,7 @@ async function setBulkValuesUnguarded(
     if (result?.status !== 'fulfilled') continue
     const recordId = recordIds[i]!
     for (const fieldResult of result.value) {
-      if (fieldResult.state !== 'complete') continue
+      if (fieldResult.state !== 'complete' || !fieldResult.changed) continue
       const cachedField = ctx.fieldCache.get(fieldResult.fieldId)
       // Same keying as setValueWithBuiltIn's publishRecordId.
       const publishRecordId = cachedField?.entityDefinitionId
@@ -4403,7 +4410,7 @@ async function dispatchBulkFieldChangeEvents(args: {
     const { entityInstanceId } = parseRecordId(recordId)
     const oldByField = oldValuesMap.get(entityInstanceId) ?? new Map()
     for (const fieldResult of result.value) {
-      if (fieldResult.state !== 'complete') continue
+      if (fieldResult.state !== 'complete' || !fieldResult.changed) continue
       if (!customFieldIdSet.has(fieldResult.fieldId)) continue
       const field = ctx.fieldCache.get(fieldResult.fieldId)
       if (!field) continue

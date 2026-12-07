@@ -490,9 +490,14 @@ class FieldValueFetchQueue {
       useFieldValueStore.getState().setValues(entries)
 
       // Rehydrate AI markers so sparkle badges survive refresh.
-      const setAiState = useFieldValueStore.getState().setAiState
-      for (const entry of aiEntries) {
-        setAiState(entry.key, entry.aiStatus, entry.aiMetadata)
+      if (aiEntries.length > 0) {
+        useFieldValueStore.getState().setAiStatesBatch(
+          aiEntries.map((entry) => ({
+            key: entry.key,
+            status: entry.aiStatus,
+            metadata: entry.aiMetadata,
+          }))
+        )
       }
 
       // Rehydrate contributing data-connector sync states so the cell badge
@@ -500,9 +505,12 @@ class FieldValueFetchQueue {
       // cross product — the server emits `sync` even for cells with no stored
       // row — so a combination it stayed silent on clears its badge rather than
       // keeping a state the last sync run has since ended.
-      const setManagedState = useFieldValueStore.getState().setManagedState
-      for (const key of answeredCombinations) {
-        setManagedState(key, syncByKey.get(key) ?? null)
+      if (answeredCombinations.size > 0) {
+        const managedEntries: Array<{ key: FieldValueKey; info: CellSyncInfo | null }> = []
+        for (const key of answeredCombinations) {
+          managedEntries.push({ key, info: syncByKey.get(key) ?? null })
+        }
+        useFieldValueStore.getState().setManagedStatesBatch(managedEntries)
       }
     } catch (error) {
       console.error('[FieldValueFetchQueue] Fetch failed:', error)

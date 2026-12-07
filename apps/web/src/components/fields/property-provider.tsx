@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -326,13 +327,14 @@ export function PropertyProvider({
     getFieldMetadata,
   })
 
-  // Determine the actual initial value: store value takes precedence
-  // storeValue is TypedFieldValue - extract raw value for component use
-  const effectiveInitialValue = extractRawValue(storeValue, field.fieldType)
-
   // ─── State ───
-  const [currentValue, setCurrentValue] = useState<any>(effectiveInitialValue)
-  const [serverValue, setServerValue] = useState<any>(effectiveInitialValue)
+  // Lazy-init so extractRawValue only runs on mount, not on every re-render.
+  const [currentValue, setCurrentValue] = useState<any>(() =>
+    extractRawValue(storeValue, field.fieldType)
+  )
+  const [serverValue, setServerValue] = useState<any>(() =>
+    extractRawValue(storeValue, field.fieldType)
+  )
   const [isOpen, setIsOpen] = useState(false)
   const [isDirty, setIsDirty] = useState(false)
   const previousIsOpenRef = useRef(isOpen)
@@ -555,12 +557,15 @@ export function PropertyProvider({
     isOutsideClick.current = false
   }, [isDirty, currentValue, serverValue, orderSensitive])
 
+  const closeRef = useRef(close)
+  closeRef.current = close
+
   /**
-   * Force close the popover
+   * Force close the popover (stable identity via ref so registerClose doesn't churn)
    */
   const forceClose = useCallback(() => {
-    close()
-  }, [close])
+    closeRef.current()
+  }, [])
 
   // ─── Effects ───
 
@@ -581,32 +586,58 @@ export function PropertyProvider({
     }
   }, [registerClose, unregisterClose, providerId, forceClose])
 
+  const isLoading = loading || storeLoading
+
   // ─── Context Value ───
-  const contextValue: PropertyContextValue = {
-    field,
-    recordId,
-    value: currentValue,
-    serverValue,
-    readOnly,
-    showTitle,
-    isLoading: loading || storeLoading,
-    isDirty,
-    isOpen,
-    isSaving,
-    isOutsideClick,
-    providerId,
-    // New methods
-    commitValue,
-    trackChange,
-    commitAndClose,
-    commitValueAndClose,
-    commitValueAsync,
-    cancel,
-    open,
-    close,
-    forceClose,
-    onBeforeClose,
-  }
+  const contextValue = useMemo<PropertyContextValue>(
+    () => ({
+      field,
+      recordId,
+      value: currentValue,
+      serverValue,
+      readOnly,
+      showTitle,
+      isLoading,
+      isDirty,
+      isOpen,
+      isSaving,
+      isOutsideClick,
+      providerId,
+      // New methods
+      commitValue,
+      trackChange,
+      commitAndClose,
+      commitValueAndClose,
+      commitValueAsync,
+      cancel,
+      open,
+      close,
+      forceClose,
+      onBeforeClose,
+    }),
+    [
+      field,
+      recordId,
+      currentValue,
+      serverValue,
+      readOnly,
+      showTitle,
+      isLoading,
+      isDirty,
+      isOpen,
+      isSaving,
+      providerId,
+      commitValue,
+      trackChange,
+      commitAndClose,
+      commitValueAndClose,
+      commitValueAsync,
+      cancel,
+      open,
+      close,
+      forceClose,
+    ]
+  )
 
   return (
     <PropertyContext.Provider value={contextValue}>
@@ -618,6 +649,14 @@ export function PropertyProvider({
       )}
     </PropertyContext.Provider>
   )
+}
+
+/**
+ * Hook to access the property context without throwing when outside a PropertyProvider.
+ * @returns The property context value, or undefined if outside a PropertyProvider
+ */
+export function useOptionalPropertyContext() {
+  return useContext(PropertyContext)
 }
 
 /**

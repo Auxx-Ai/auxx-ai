@@ -156,7 +156,7 @@ export class FieldValueService {
    * @returns Single TypedFieldValue for the newly added value
    */
   addValue(params: AddValueInput): Promise<TypedFieldValue> {
-    return mutations.addValue(this.ctx, params)
+    return this.inReconcileScope(() => mutations.addValue(this.ctx, params))
   }
 
   /**
@@ -165,7 +165,7 @@ export class FieldValueService {
    * @param valueId - The FieldValue record ID (UUID)
    */
   removeValue(valueId: string): Promise<void> {
-    return mutations.removeValue(this.ctx, valueId)
+    return this.inReconcileScope(() => mutations.removeValue(this.ctx, valueId))
   }
 
   /**
@@ -182,7 +182,7 @@ export class FieldValueService {
    * Appends new values after existing ones. Syncs inverse relationships.
    */
   addRelationValues(params: AddRelationValuesInput): Promise<void> {
-    return mutations.addRelationValues(this.ctx, params)
+    return this.inReconcileScope(() => mutations.addRelationValues(this.ctx, params))
   }
 
   /**
@@ -190,7 +190,7 @@ export class FieldValueService {
    * Syncs inverse relationships for removals.
    */
   removeRelationValues(params: RemoveRelationValuesInput): Promise<void> {
-    return mutations.removeRelationValues(this.ctx, params)
+    return this.inReconcileScope(() => mutations.removeRelationValues(this.ctx, params))
   }
 
   /**
@@ -200,14 +200,14 @@ export class FieldValueService {
   addRelationValuesBulk(
     params: AddRelationValuesBulkInput
   ): Promise<{ inserted: number; skipped: number }> {
-    return mutations.addRelationValuesBulk(this.ctx, params)
+    return this.inReconcileScope(() => mutations.addRelationValuesBulk(this.ctx, params))
   }
 
   /**
    * Remove the same related records from many source entities in one vectorized call.
    */
   removeRelationValuesBulk(params: RemoveRelationValuesBulkInput): Promise<{ removed: number }> {
-    return mutations.removeRelationValuesBulk(this.ctx, params)
+    return this.inReconcileScope(() => mutations.removeRelationValuesBulk(this.ctx, params))
   }
 
   /**
@@ -224,7 +224,7 @@ export class FieldValueService {
     /** If true, skip the realtime publish. Default false. Set by bulk writes. */
     skipPublishEvents?: boolean
   }): Promise<TypedFieldValue[]> {
-    return mutations.addValues(this.ctx, params)
+    return this.inReconcileScope(() => mutations.addValues(this.ctx, params))
   }
 
   /**
@@ -238,7 +238,7 @@ export class FieldValueService {
     /** If true, skip the realtime publish. Default false. Set by bulk writes. */
     skipPublishEvents?: boolean
   }): Promise<void> {
-    return mutations.removeValues(this.ctx, params)
+    return this.inReconcileScope(() => mutations.removeValues(this.ctx, params))
   }
 
   /**
@@ -247,7 +247,7 @@ export class FieldValueService {
    * full array. Throws `NotFoundError` if the value row does not exist.
    */
   setPrimaryValue(params: SetPrimaryValueInput): Promise<TypedFieldValue[]> {
-    return mutations.setPrimaryValue(this.ctx, params)
+    return this.inReconcileScope(() => mutations.setPrimaryValue(this.ctx, params))
   }
 
   /**
@@ -258,7 +258,7 @@ export class FieldValueService {
     fieldId: string
     values: unknown[]
   }): Promise<{ inserted: number; skipped: number }> {
-    return mutations.addValuesBulk(this.ctx, params)
+    return this.inReconcileScope(() => mutations.addValuesBulk(this.ctx, params))
   }
 
   /**
@@ -269,7 +269,7 @@ export class FieldValueService {
     fieldId: string
     values: unknown[]
   }): Promise<{ removed: number }> {
-    return mutations.removeValuesBulk(this.ctx, params)
+    return this.inReconcileScope(() => mutations.removeValuesBulk(this.ctx, params))
   }
 
   /**
@@ -340,7 +340,7 @@ export class FieldValueService {
    * @returns set count plus optional add/remove totals
    */
   applyBulk(params: ApplyBulkInput): Promise<ApplyBulkResult> {
-    return mutations.applyBulk(this.ctx, params)
+    return this.inReconcileScope(() => mutations.applyBulk(this.ctx, params))
   }
 
   // ─────────────────────────────────────────────────────────────
