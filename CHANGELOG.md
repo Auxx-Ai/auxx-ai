@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.244](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.243...auxx-v0.1.244) (2026-12-19)
+
+
+### Bug Fixes
+
+* **apps:** let an app clean up its webhooks before its connection is deleted ([#2475](https://github.com/Auxx-Ai/auxx-ai/issues/2475)) ([d57ad52](https://github.com/Auxx-Ai/auxx-ai/commit/d57ad52830fb1a2c97a3ec9495f71c481249efc5))
+
 ## [0.1.243](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.242...auxx-v0.1.243) (2026-10-23)
 
 
