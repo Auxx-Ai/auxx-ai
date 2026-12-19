@@ -7,7 +7,7 @@
 // `credentialId` FK merely nulled by the credential delete (row survives).
 
 import { database } from '@auxx/database'
-import { ok } from 'neverthrow'
+import { err, ok } from 'neverthrow'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const revealSecrets = vi.fn()
@@ -19,6 +19,10 @@ vi.mock('@auxx/credentials/store', () => ({
 
 vi.mock('@auxx/services/app-connections', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  mergeConnectionVariables: (
+    metadata: { connectionVariables?: Record<string, string> },
+    secrets: { fields?: Record<string, string> }
+  ) => ({ ...metadata.connectionVariables, ...secrets.fields }),
   safeSerializeMetadata: (m: unknown) => m,
 }))
 
@@ -121,5 +125,44 @@ describe('deleteAppConnection — connector cleanup', () => {
 
     expect(result.isErr()).toBe(true)
     expect(deleteCredential).not.toHaveBeenCalled()
+  })
+})
+
+describe('deleteAppConnection — connection-removed event', () => {
+  const metadata = { connectionVariables: { shop: 'demo', clientId: 'byo-id' } }
+  const secrets = { fields: { api_key: 'shpat_1', clientSecret: 'byo-secret' } }
+
+  beforeEach(() => {
+    vi.mocked(database.select).mockImplementation(() => chain([]) as never)
+    revealSecrets.mockResolvedValue(
+      ok({ record: { id: 'cred_1', appInstallationId: 'inst_1', metadata }, secrets })
+    )
+  })
+
+  it('runs before the credential delete, while the webhook handlers still exist', async () => {
+    const result = await deleteAppConnection('cred_1', 'org_1')
+
+    expect(result.isOk()).toBe(true)
+    expect(triggerAppEvent).toHaveBeenCalledTimes(1)
+    expect(triggerAppEvent.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteCredential.mock.invocationCallOrder[0]!
+    )
+  })
+
+  it('hands the app its connection variables, without the bring-your-own OAuth client', async () => {
+    await deleteAppConnection('cred_1', 'org_1')
+
+    const { connection } = triggerAppEvent.mock.calls[0]![0].payload
+    expect(connection).toMatchObject({ id: 'cred_1', type: 'secret' })
+    expect(connection.fields).toEqual({ shop: 'demo', api_key: 'shpat_1' })
+  })
+
+  it('still deletes the credential when the app cleanup fails', async () => {
+    triggerAppEvent.mockResolvedValue(err({ code: 'EVENT_EXECUTION_FAILED', message: 'boom' }))
+
+    const result = await deleteAppConnection('cred_1', 'org_1')
+
+    expect(result.isOk()).toBe(true)
+    expect(deleteCredential).toHaveBeenCalledWith('cred_1', 'org_1')
   })
 })
