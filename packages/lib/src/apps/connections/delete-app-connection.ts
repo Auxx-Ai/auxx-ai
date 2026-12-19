@@ -5,12 +5,14 @@ import { database, schema } from '@auxx/database'
 import {
   type DecryptedConnectionData,
   logger,
+  mergeConnectionVariables,
   safeSerializeMetadata,
 } from '@auxx/services/app-connections'
 import { and, eq } from 'drizzle-orm'
 import { err, ok } from 'neverthrow'
 import { disconnectConnectors } from '../../data-connectors/mutations'
 import { triggerAppEvent } from '../events'
+import { appVisibleFields } from './app-visible-fields'
 
 /**
  * Delete app connection
@@ -21,9 +23,8 @@ import { triggerAppEvent } from '../events'
  *
  * The function performs the following steps:
  * 1. Retrieves the connection details (including encrypted credentials)
- * 2. Deletes the connection record from the database
- * 3. Decrypts the credentials to pass to the app event handler
- * 4. Triggers a 'connection-removed' event so the app can perform cleanup
+ * 2. Triggers a 'connection-removed' event so the app can perform cleanup
+ * 3. Deletes the connection record from the database
  *
  * Event triggering allows apps to:
  * - Revoke OAuth tokens with the provider
@@ -117,6 +118,32 @@ export async function deleteAppConnection(credentialId: string, organizationId: 
     return err(error instanceof Error ? error : new Error('Failed to disconnect data connector'))
   }
 
+  // Runs before the delete: AppWebhookHandler rows cascade with the credential, and the app needs
+  // them to unregister its webhooks with the provider.
+  if (connection.appInstallationId) {
+    const eventResult = await triggerAppEvent({
+      appInstallationId: connection.appInstallationId,
+      eventType: 'connection-removed',
+      payload: {
+        connection: {
+          id: connection.id,
+          type: secrets.accessToken ? 'oauth2-code' : 'secret',
+          value: secrets.accessToken || secrets.secret || '',
+          fields: appVisibleFields(mergeConnectionVariables(connection.metadata, secrets)),
+          metadata: safeSerializeMetadata(connection.metadata),
+        },
+      },
+    })
+
+    if (eventResult.isErr()) {
+      // A failed cleanup must not stop the user disconnecting.
+      logger.error('Failed to trigger connection-removed event', {
+        error: eventResult.error.message,
+        credentialId,
+      })
+    }
+  }
+
   // Delete the connection.
   //
   // 🛑 Connection-scoped app-registered custom fields (CustomField.connectionId → this
@@ -135,60 +162,6 @@ export async function deleteAppConnection(credentialId: string, organizationId: 
 
   if (deleteResult.isErr()) {
     return err(deleteResult.error)
-  }
-
-  // Trigger connection-removed event (if we have appInstallationId)
-  if (connection.appInstallationId) {
-    const connectionType: 'oauth2-code' | 'secret' = secrets.accessToken ? 'oauth2-code' : 'secret'
-    const connectionValue = secrets.accessToken || secrets.secret || ''
-
-    // Log the metadata before serialization
-    logger.info('Connection metadata before serialization', {
-      credentialId: connection.id,
-      metadataKeys: Object.keys(connection.metadata),
-      metadata: connection.metadata,
-    })
-
-    const serializedMetadata = safeSerializeMetadata(connection.metadata)
-
-    // Log the serialized metadata
-    logger.info('Serialized metadata for event', {
-      credentialId: connection.id,
-      serializedMetadata,
-      serializedMetadataKeys: serializedMetadata ? Object.keys(serializedMetadata) : [],
-    })
-
-    const eventPayload = {
-      connection: {
-        id: connection.id,
-        type: connectionType,
-        value: connectionValue,
-        metadata: serializedMetadata,
-      },
-    }
-
-    // Log the full event payload
-    logger.info('Triggering connection-removed event with payload', {
-      appInstallationId: connection.appInstallationId,
-      payload: eventPayload,
-      payloadStringLength: JSON.stringify(eventPayload).length,
-    })
-
-    const eventResult = await triggerAppEvent({
-      appInstallationId: connection.appInstallationId,
-      eventType: 'connection-removed',
-      payload: eventPayload,
-    })
-
-    if (eventResult.isErr()) {
-      // Log error but don't fail the connection delete
-      logger.error('Failed to trigger connection-removed event', {
-        error: eventResult.error.message,
-        credentialId,
-      })
-    } else {
-      logger.info('Triggered connection-removed event', { credentialId })
-    }
   }
 
   return ok(undefined)
