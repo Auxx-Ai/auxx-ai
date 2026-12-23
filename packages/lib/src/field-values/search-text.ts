@@ -1,8 +1,8 @@
 // packages/lib/src/field-values/search-text.ts
 
-import type { Database, Transaction } from '@auxx/database'
+import { type Database, schema, type Transaction } from '@auxx/database'
 import type { FieldType } from '@auxx/database/types'
-import { sql } from 'drizzle-orm'
+import { and, asc, eq, gt, sql } from 'drizzle-orm'
 
 /**
  * `EntityInstance.searchText` — the corpus behind the Records-page ranked search.
@@ -331,8 +331,12 @@ export async function updateSearchTextForInstances(
   `)
 }
 
+const ENTITY_DEF_SEARCH_TEXT_BATCH_SIZE = 500
+
 /**
- * Recompute `searchText` for every record of one entity definition.
+ * Recompute `searchText` for every record of one entity definition in bounded
+ * keyset-paginated batches so large definitions (50k+ rows) never hit
+ * `statement_timeout`.
  *
  * Used after a display-field pointer changes, which rewrites `displayName` /
  * `secondaryDisplayValue` in bulk.
@@ -342,12 +346,32 @@ export async function updateSearchTextForEntityDefinition(
   organizationId: string,
   entityDefinitionId: string
 ): Promise<void> {
-  await db.execute(sql`
-    UPDATE "EntityInstance" ei
-    SET "searchText" = ${sql.raw(searchTextExpressionSql('ei'))}
-    WHERE ei."entityDefinitionId" = ${entityDefinitionId}
-      AND ei."organizationId" = ${organizationId}
-  `)
+  let lastId: string | undefined
+
+  while (true) {
+    const conditions = [
+      eq(schema.EntityInstance.entityDefinitionId, entityDefinitionId),
+      eq(schema.EntityInstance.organizationId, organizationId),
+    ]
+    if (lastId !== undefined) {
+      conditions.push(gt(schema.EntityInstance.id, lastId))
+    }
+
+    const batch = await db
+      .select({ id: schema.EntityInstance.id })
+      .from(schema.EntityInstance)
+      .where(and(...conditions))
+      .orderBy(asc(schema.EntityInstance.id))
+      .limit(ENTITY_DEF_SEARCH_TEXT_BATCH_SIZE)
+
+    if (batch.length === 0) break
+
+    const batchIds = batch.map((row) => row.id)
+    await updateSearchTextForInstances(db, organizationId, batchIds)
+
+    if (batch.length < ENTITY_DEF_SEARCH_TEXT_BATCH_SIZE) break
+    lastId = batchIds[batchIds.length - 1]
+  }
 }
 
 /**

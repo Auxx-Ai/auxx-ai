@@ -2,7 +2,7 @@
 
 import { type Database, database, schema, type Transaction } from '@auxx/database'
 import { FieldType as FieldTypeEnum } from '@auxx/database/enums'
-import type { FieldType } from '@auxx/database/types'
+import type { CustomFieldEntity, FieldType } from '@auxx/database/types'
 import { createScopedLogger } from '@auxx/logger'
 import {
   getValueType,
@@ -215,10 +215,41 @@ export async function getField(ctx: FieldValueContext, fieldId: string): Promise
 }
 
 /**
+ * Matches already-resolved CUID/CUID2 (24–25 lowercase alnum with at least one
+ * digit) or UUID identifiers. System attributes are snake_case/plain words and
+ * ResourceFieldIds contain ':', so anything matching this regex needs neither
+ * prefix stripping nor systemAttribute lookup. Any false negative simply falls
+ * through to the WeakMap-memoized lookup.
+ */
+const RESOLVED_FIELD_ID_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?=[a-z0-9]*\d)[a-z][a-z0-9]{23,24})$/i
+
+/**
+ * Memoized `systemAttribute → fieldId` map per cached `customFields` object
+ * identity (matching `display-field-deps.ts`), invalidated automatically when
+ * the org cache returns a fresh object.
+ */
+const attrToIdByFields = new WeakMap<Record<string, CustomFieldEntity[]>, Map<string, string>>()
+
+function getAttrToIdMap(allFields: Record<string, CustomFieldEntity[]>): Map<string, string> {
+  let map = attrToIdByFields.get(allFields)
+  if (!map) {
+    map = new Map<string, string>()
+    for (const fields of Object.values(allFields)) {
+      for (const f of fields) {
+        if (f.systemAttribute) map.set(f.systemAttribute, f.id)
+      }
+    }
+    attrToIdByFields.set(allFields, map)
+  }
+  return map
+}
+
+/**
  * Normalize any field identifier accepted at API boundaries to a real FieldId.
  *
  * Three input forms are accepted:
- *   1. `FieldId` (UUID for custom fields, key for system fields) — pass through
+ *   1. `FieldId` (UUID/CUID for custom fields, key for system fields) — pass through
  *   2. `systemAttribute` (e.g. `'primary_email'`) — looked up via the map
  *   3. `ResourceFieldId` (`entityDefinitionId:fieldId`) — prefix dropped
  *
@@ -230,14 +261,22 @@ export async function resolveFieldIds(
   orgId: string,
   values: Array<{ fieldId: string; value: unknown }>
 ): Promise<Array<{ fieldId: string; value: unknown }>> {
-  const cache = getOrgCache()
-  const allFields = await cache.from(orgId, 'customFields').all()
-  const attrToId = new Map<string, string>()
-  for (const fields of Object.values(allFields)) {
-    for (const f of fields) {
-      if (f.systemAttribute) attrToId.set(f.systemAttribute, f.id)
+  if (values.length === 0) return values
+
+  // Fast path: every input already looks like a resolved CUID/UUID — skip the
+  // org-cache read and map lookup completely.
+  let allResolved = true
+  for (const v of values) {
+    if (!RESOLVED_FIELD_ID_RE.test(v.fieldId)) {
+      allResolved = false
+      break
     }
   }
+  if (allResolved) return values
+
+  const cache = getOrgCache()
+  const allFields = await cache.from(orgId, 'customFields').all()
+  const attrToId = getAttrToIdMap(allFields)
 
   let changed = false
   const resolved = values.map((v) => {

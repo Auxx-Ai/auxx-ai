@@ -20,16 +20,44 @@ import type {
 import { resolveOrgSystemRules } from './org-system-rules'
 import { getOrgCache } from './singletons'
 
+interface ResourceIndex {
+  byId: Map<string, Resource>
+  byAnyKey: Map<string, Resource>
+}
+
+/**
+ * Memoized per cached `resources` array identity so `getCachedResource` and
+ * `findCachedResource` perform O(1) lookups instead of linear scans.
+ */
+const resourceIndexCache = new WeakMap<readonly Resource[], ResourceIndex>()
+
+function getResourceIndex(resources: readonly Resource[]): ResourceIndex {
+  let index = resourceIndexCache.get(resources)
+  if (!index) {
+    const byId = new Map<string, Resource>()
+    const byAnyKey = new Map<string, Resource>()
+    for (const r of resources) {
+      if (!byId.has(r.id)) byId.set(r.id, r)
+      if (!byAnyKey.has(r.id)) byAnyKey.set(r.id, r)
+      if (r.entityType && !byAnyKey.has(r.entityType)) byAnyKey.set(r.entityType, r)
+      if (r.apiSlug && !byAnyKey.has(r.apiSlug)) byAnyKey.set(r.apiSlug, r)
+    }
+    index = { byId, byAnyKey }
+    resourceIndexCache.set(resources, index)
+  }
+  return index
+}
+
 /**
  * Get a cached resource by ID (system TableId or custom entity UUID).
- * Searches the full `resources` cache array.
+ * Uses a WeakMap-memoized index keyed by the cached `resources` array identity.
  */
 export async function getCachedResource(
   orgId: string,
   resourceId: string
 ): Promise<Resource | null> {
   const resources = await getOrgCache().get(orgId, 'resources')
-  return resources.find((r) => r.id === resourceId) ?? null
+  return getResourceIndex(resources).byId.get(resourceId) ?? null
 }
 
 /**
@@ -38,7 +66,7 @@ export async function getCachedResource(
  */
 export async function findCachedResource(orgId: string, key: string): Promise<Resource | null> {
   const resources = await getOrgCache().get(orgId, 'resources')
-  return resources.find((r) => r.id === key || r.entityType === key || r.apiSlug === key) ?? null
+  return getResourceIndex(resources).byAnyKey.get(key) ?? null
 }
 
 /**
@@ -91,16 +119,41 @@ export async function getCachedCustomFields(
   return customFields[entityDefId] ?? []
 }
 
+const EMPTY_FIELD_MAP = new Map<string, CustomFieldEntity>()
+
+/**
+ * Memoized per cached `customFields` object identity (nested by `entityDefId`)
+ * so repeated `getCachedFieldMap` calls reuse the same `Map` instance.
+ */
+const fieldMapsByCustomFields = new WeakMap<
+  Record<string, CustomFieldEntity[]>,
+  Map<string, Map<string, CustomFieldEntity>>
+>()
+
 /**
  * Get all custom fields for an entity definition as a Map keyed by field ID.
  * Single cache read — ideal for batch operations that need multiple fields from the same entity.
+ *
+ * The returned Map is memoized per cached `customFields` object identity — treat it as read-only.
  */
 export async function getCachedFieldMap(
   orgId: string,
   entityDefId: string
 ): Promise<Map<string, CustomFieldEntity>> {
-  const fields = await getCachedCustomFields(orgId, entityDefId)
-  return new Map(fields.map((f) => [f.id, f]))
+  const customFields = await getOrgCache().get(orgId, 'customFields')
+  let byDef = fieldMapsByCustomFields.get(customFields)
+  if (!byDef) {
+    byDef = new Map()
+    fieldMapsByCustomFields.set(customFields, byDef)
+  }
+  let map = byDef.get(entityDefId)
+  if (!map) {
+    const fields = customFields[entityDefId]
+    if (!fields || fields.length === 0) return EMPTY_FIELD_MAP
+    map = new Map(fields.map((f) => [f.id, f]))
+    byDef.set(entityDefId, map)
+  }
+  return map
 }
 
 /**

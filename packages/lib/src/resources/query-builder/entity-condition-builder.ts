@@ -154,11 +154,13 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
     const dbFieldType = fieldDef.fieldType || 'TEXT'
     const valueColumn = this.getTypedColumnName(dbFieldType)
     const outerTableId = context.outerTable.id
+    const outerOrgId = this.outerOrgIdRef(context)
 
     const valueSubquery = sql`(
       SELECT ${this.typedValueRef('FieldValue', valueColumn)}
       FROM "FieldValue"
-      WHERE "FieldValue"."entityId" = ${outerTableId}
+      WHERE "FieldValue"."organizationId" = ${outerOrgId}
+        AND "FieldValue"."entityId" = ${outerTableId}
         AND "FieldValue"."fieldId" = ${fieldIdForSql}
       ORDER BY "FieldValue"."sortKey" ASC
       LIMIT 1
@@ -570,13 +572,16 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
     }
 
     // Build nested EXISTS with relationship traversal
+    const outerOrgId = this.outerOrgIdRef(context)
     return sql`EXISTS (
       SELECT 1 FROM "FieldValue" rel
-      WHERE rel."entityId" = ${outerTableId}
+      WHERE rel."organizationId" = ${outerOrgId}
+        AND rel."entityId" = ${outerTableId}
         AND rel."fieldId" = ${relationshipFieldId}
         AND EXISTS (
           SELECT 1 FROM "FieldValue" related
-          WHERE related."entityId" = rel."relatedEntityId"
+          WHERE related."organizationId" = ${outerOrgId}
+            AND related."entityId" = rel."relatedEntityId"
             AND related."fieldId" = ${relatedFieldId}
             AND ${relatedValueCondition}
         )
@@ -810,6 +815,17 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
    * target `->'v'` — the value — never the envelope. Comparing the envelope
    * silently matches nothing, and the failure is typecheck-clean.
    */
+  /**
+   * Reference to the outer EntityInstance table's organizationId column for
+   * scoping FieldValue subqueries to the same tenant (enables index use on
+   * `(organizationId, entityId, fieldId)`).
+   */
+  private outerOrgIdRef(context: EntityQueryContext): SQL<unknown> {
+    return context.outerTable.organizationId
+      ? sql`${context.outerTable.organizationId}`
+      : sql.raw('"EntityInstance"."organizationId"')
+  }
+
   private typedValueRef(tableAlias: string, columnName: string): SQL<unknown> {
     return columnName === 'valueJson'
       ? sql.raw(`"${tableAlias}"."valueJson"->'v'`)
@@ -861,6 +877,7 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
   ): SQL<unknown> | undefined {
     // Keep outer table as Drizzle column reference for correct alias resolution
     const outerTableId = context.outerTable.id
+    const outerOrgId = this.outerOrgIdRef(context)
 
     // Handle 'empty' / 'not empty' for custom fields.
     // FieldValue write-path invariant: rows are deleted when their value is
@@ -871,14 +888,16 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
     if (operator === 'empty') {
       return sql`NOT EXISTS (
         SELECT 1 FROM "FieldValue"
-        WHERE "FieldValue"."entityId" = ${outerTableId}
+        WHERE "FieldValue"."organizationId" = ${outerOrgId}
+          AND "FieldValue"."entityId" = ${outerTableId}
           AND "FieldValue"."fieldId" = ${fieldId}
       )`
     }
     if (operator === 'not empty') {
       return sql`EXISTS (
         SELECT 1 FROM "FieldValue"
-        WHERE "FieldValue"."entityId" = ${outerTableId}
+        WHERE "FieldValue"."organizationId" = ${outerOrgId}
+          AND "FieldValue"."entityId" = ${outerTableId}
           AND "FieldValue"."fieldId" = ${fieldId}
       )`
     }
@@ -893,12 +912,14 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
       return sql`(
         NOT EXISTS (
           SELECT 1 FROM "FieldValue"
-          WHERE "FieldValue"."entityId" = ${outerTableId}
+          WHERE "FieldValue"."organizationId" = ${outerOrgId}
+            AND "FieldValue"."entityId" = ${outerTableId}
             AND "FieldValue"."fieldId" = ${fieldId}
         )
         OR EXISTS (
           SELECT 1 FROM "FieldValue"
-          WHERE "FieldValue"."entityId" = ${outerTableId}
+          WHERE "FieldValue"."organizationId" = ${outerOrgId}
+            AND "FieldValue"."entityId" = ${outerTableId}
             AND "FieldValue"."fieldId" = ${fieldId}
             AND ${valueCondition}
         )
@@ -912,7 +933,8 @@ export class EntityConditionBuilder extends BaseConditionBuilder<EntityQueryCont
     // Build EXISTS subquery
     return sql`EXISTS (
       SELECT 1 FROM "FieldValue"
-      WHERE "FieldValue"."entityId" = ${outerTableId}
+      WHERE "FieldValue"."organizationId" = ${outerOrgId}
+        AND "FieldValue"."entityId" = ${outerTableId}
         AND "FieldValue"."fieldId" = ${fieldId}
         AND ${valueCondition}
     )`

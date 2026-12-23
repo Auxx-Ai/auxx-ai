@@ -52,7 +52,7 @@ export async function listEntityInstances(params: ListEntityInstancesParams) {
       with: {
         values: true,
       },
-      orderBy: (instances, { desc }) => [desc(instances.updatedAt)],
+      orderBy: (instances, { desc }) => [desc(instances.updatedAt), desc(instances.id)],
       limit: limit + 1,
     }),
     'list-entity-instances'
@@ -62,14 +62,13 @@ export async function listEntityInstances(params: ListEntityInstancesParams) {
     return err(dbResult.error)
   }
 
-  const items = dbResult.value
-  let nextCursor: string | undefined
-
-  // If we got more items than the limit, there are more pages
-  if (items.length > limit) {
-    const next = items.pop()
-    nextCursor = next ? `${next.updatedAt}|${next.id}` : undefined
-  }
+  const rows = dbResult.value
+  const hasMore = rows.length > limit
+  const items = hasMore ? rows.slice(0, limit) : rows
+  const lastItem = hasMore ? items[items.length - 1] : undefined
+  const nextCursor = lastItem
+    ? `${lastItem.updatedAt instanceof Date ? lastItem.updatedAt.toISOString() : String(lastItem.updatedAt)}|${lastItem.id}`
+    : undefined
 
   return ok({ items, nextCursor })
 }

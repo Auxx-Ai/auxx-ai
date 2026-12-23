@@ -38,7 +38,7 @@ describe('checkUniqueValueTyped — array-aware (panel/bulk-edit door)', () => {
     expect(state.selectCalls).toBe(0)
   })
 
-  it('checks every element of an array input (one query per element)', async () => {
+  it('batches same-type array elements into a single inArray query', async () => {
     const { db, state } = buildFakeDb([])
     const result = await checkUniqueValueTyped(
       {
@@ -51,7 +51,7 @@ describe('checkUniqueValueTyped — array-aware (panel/bulk-edit door)', () => {
       db
     )
     expect(result).toBe(true)
-    expect(state.selectCalls).toBe(2)
+    expect(state.selectCalls).toBe(1)
   })
 
   it('rejects an array containing a value claimed by another record', async () => {

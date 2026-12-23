@@ -742,8 +742,8 @@ export const ORG_CACHE_KEY_CONFIG: Record<
   }
 > = {
   // Near-immutable (30-day TTL, invalidated only on create/delete)
-  entityDefs: { prefix: 'org:entity-defs', ttlSeconds: THIRTY_DAYS },
-  entityDefSlugs: { prefix: 'org:entity-def-slugs', ttlSeconds: THIRTY_DAYS },
+  entityDefs: { prefix: 'org:entity-defs', ttlSeconds: THIRTY_DAYS, localTtlMs: 2_000 },
+  entityDefSlugs: { prefix: 'org:entity-def-slugs', ttlSeconds: THIRTY_DAYS, localTtlMs: 2_000 },
   systemUser: { prefix: 'org:system-user', ttlSeconds: THIRTY_DAYS },
   channelProviders: { prefix: 'org:int-providers', ttlSeconds: THIRTY_DAYS },
 
@@ -858,9 +858,9 @@ export const ORG_CACHE_KEY_CONFIG: Record<
   // v11: + `importHint` on fields (plans/importer/10-field-first-mapping.md).
   // v12: - `importHint` on `part.sellPrice`.
   // v13: - `build` (a table now, plans/mrp/23-build-table.md).
-  resources: { prefix: 'org:resources:v13', ttlSeconds: ONE_DAY },
+  resources: { prefix: 'org:resources:v13', ttlSeconds: ONE_DAY, localTtlMs: 2_000 },
   resourceNav: { prefix: 'org:resource-nav', ttlSeconds: ONE_DAY },
-  customFields: { prefix: 'org:custom-fields', ttlSeconds: ONE_DAY },
+  customFields: { prefix: 'org:custom-fields', ttlSeconds: ONE_DAY, localTtlMs: 2_000 },
   groups: { prefix: 'org:groups', ttlSeconds: ONE_DAY },
   groupMembers: { prefix: 'org:group-members', ttlSeconds: ONE_DAY },
   // Read per CRUD event by agent-trigger dispatch — same rationale as workflowApps.

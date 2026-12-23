@@ -160,42 +160,38 @@ export const FieldValue = pgTable(
   },
   (table) => [
     // Primary lookups
-    index('FieldValue_organizationId_idx').using('btree', table.organizationId.asc().nullsLast()),
-    index('FieldValue_entityId_idx').using('btree', table.entityId.asc().nullsLast()),
-    index('FieldValue_entityDefinitionId_idx').using(
-      'btree',
-      table.entityDefinitionId.asc().nullsLast()
-    ),
     index('FieldValue_fieldId_idx').using('btree', table.fieldId.asc().nullsLast()),
-    index('FieldValue_entityId_fieldId_idx').using(
-      'btree',
-      table.entityId.asc().nullsLast(),
-      table.fieldId.asc().nullsLast()
-    ),
     index('FieldValue_entityDefinitionId_entityId_idx').using(
       'btree',
       table.entityDefinitionId.asc().nullsLast(),
       table.entityId.asc().nullsLast()
     ),
 
-    // Composite: inventory QoH self-join (orgId + fieldId + relatedEntityId)
-    index('FieldValue_orgId_fieldId_relatedEntityId_idx').using(
+    // Org + field scans (non-null relatedEntityId lookups are served by partial FieldValue_lookup_related_idx)
+    index('FieldValue_orgId_fieldId_idx').using(
       'btree',
       table.organizationId.asc().nullsLast(),
-      table.fieldId.asc().nullsLast(),
-      table.relatedEntityId.asc().nullsLast()
+      table.fieldId.asc().nullsLast()
     ),
 
-    // Option and relationship lookups
-    index('FieldValue_optionId_idx').using('btree', table.optionId.asc().nullsLast()),
-    index('FieldValue_relatedEntityId_idx').using('btree', table.relatedEntityId.asc().nullsLast()),
-    index('FieldValue_relatedEntityDefinitionId_idx').using(
-      'btree',
-      table.relatedEntityDefinitionId.asc().nullsLast()
-    ),
+    // Option and relationship lookups (partial — sparse columns)
+    index('FieldValue_optionId_idx')
+      .using('btree', table.optionId.asc().nullsLast())
+      .where(sql`"optionId" IS NOT NULL`),
+    index('FieldValue_relatedEntityId_idx')
+      .using('btree', table.relatedEntityId.asc().nullsLast())
+      .where(sql`"relatedEntityId" IS NOT NULL`),
+    index('FieldValue_relatedEntityDefinitionId_idx')
+      .using('btree', table.relatedEntityDefinitionId.asc().nullsLast())
+      .where(sql`"relatedEntityDefinitionId" IS NOT NULL`),
 
-    // Actor lookups
+    // FK indexes (non-partial so Postgres FK ON DELETE/UPDATE trigger plans use them)
     index('FieldValue_actorId_idx').using('btree', table.actorId.asc().nullsLast()),
+    index('FieldValue_managedByConnectorId_idx').using(
+      'btree',
+      table.managedByConnectorId.asc().nullsLast()
+    ),
+    index('FieldValue_assetId_idx').using('btree', table.assetId.asc().nullsLast()),
 
     // Asset holders: release on record delete, orphan audits
     index('FieldValue_organizationId_assetId_idx')

@@ -2899,6 +2899,13 @@
       "when": 1790790175729,
       "tag": "0413_drop_inventory_movement_fact",
       "breakpoints": true
+    },
+    {
+      "idx": 414,
+      "version": "7",
+      "when": 1796673459753,
+      "tag": "0414_field_value_index_cleanup",
+      "breakpoints": true
     }
   ]
 }

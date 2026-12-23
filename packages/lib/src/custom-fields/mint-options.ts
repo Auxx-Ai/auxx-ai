@@ -88,7 +88,7 @@ export interface MintOrMatchResult {
  * @param params.fieldId - `CustomField.id` of the field to grow
  * @param params.organizationId - Owning org, scoping every statement
  * @param params.labels - Raw incoming strings
- * @param params.storedOptions - The caller's (possibly stale) copy, used only by `dryRun`
+ * @param params.storedOptions - The caller's (possibly stale) copy, used by `dryRun` and the zero-mint fast path
  * @param params.dryRun - Preview mode: match against what exists, never mint
  * @returns Resolved keys plus what was minted
  */
@@ -122,6 +122,28 @@ export async function mintOrMatchOptions(
       }
     }
     return { ids, minted: mintedLabels.length, mintedLabels }
+  }
+
+  // Fast path: when the caller supplied `storedOptions` and 100% of `wanted`
+  // labels already match existing option keys, skip the DB transaction and
+  // `SELECT ... FOR UPDATE` row lock completely. Option keys are never
+  // rewritten once minted, so a full match needs no write.
+  if (params.storedOptions && params.storedOptions.length > 0) {
+    const index = indexByMatchKey(params.storedOptions)
+    const ids: string[] = []
+    let allMatched = true
+    for (const label of wanted) {
+      const existing = index.get(optionMatchKey(label))
+      if (existing) {
+        ids.push(existing)
+      } else {
+        allMatched = false
+        break
+      }
+    }
+    if (allMatched) {
+      return { ids, minted: 0, mintedLabels: [] }
+    }
   }
 
   const result = await db.transaction(async (tx) => {

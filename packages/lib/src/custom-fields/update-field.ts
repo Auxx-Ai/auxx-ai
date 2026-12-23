@@ -624,7 +624,7 @@ export async function updateCustomField(input: UpdateCustomFieldInput) {
     updatedOptions = fieldOptions
   }
 
-  const updateData: Record<string, any> = { ...data }
+  const updateData: Record<string, any> = { ...data, updatedAt: new Date() }
   if (updatedOptions !== undefined) {
     updateData.options = updatedOptions
   }

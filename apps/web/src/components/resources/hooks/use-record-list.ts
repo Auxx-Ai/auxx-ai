@@ -1,7 +1,7 @@
 // apps/web/src/components/resources/hooks/use-record-list.ts
 
 import type { ConditionGroup, GroupByConfig } from '@auxx/lib/conditions/client'
-import { type DroppedFilterNotice, toRecordId } from '@auxx/lib/resources/client'
+import { type DroppedFilterNotice, type RecordId, toRecordId } from '@auxx/lib/resources/client'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '~/trpc/react'
 import {
@@ -18,6 +18,7 @@ import { useNormalizedDefinitionId } from '../utils/normalize-record-id'
 
 /** Stable empty array for default return */
 const EMPTY_IDS: string[] = []
+const EMPTY_RECORDS: RecordMeta[] = []
 
 /** Stable empty array so a clean list never hands consumers a fresh identity. */
 const EMPTY_DROPPED: DroppedFilterNotice[] = []
@@ -280,8 +281,8 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
     },
   })
 
-  // Get request action for batch fetching
-  const requestRecord = useRecordStore((s) => s.requestRecord)
+  // Get batched request action for fetching missing records in one store update
+  const requestRecords = useRecordStore((s) => s.requestRecords)
 
   const utils = api.useUtils()
 
@@ -541,38 +542,38 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
   useEffect(() => {
     if (!recordIds.length) return
     const cache = useRecordStore.getState().records[entityDefinitionId]
+    const missing: RecordId[] = []
     for (const id of recordIds) {
-      if (!cache?.has(id)) requestRecord(toRecordId(entityDefinitionId, id))
+      if (!cache?.has(id)) missing.push(toRecordId(entityDefinitionId, id))
     }
-  }, [recordIds, entityDefinitionId, requestRecord])
+    if (missing.length > 0) requestRecords(missing)
+  }, [recordIds, entityDefinitionId, requestRecords])
 
   // ─── RESOLVE RECORDS FROM RECORD STORE ─────────────────────────────────
   // Subscribe to record cache for this entity definition
   const recordCache = useRecordStore((s) => s.records[entityDefinitionId])
-  const loadingIds = useRecordStore((s) => s.loadingIds)
-  const pendingIds = useRecordStore((s) => s.pendingFetchIds)
 
   // Resolve records from cache - filter out undefined (not yet loaded)
   const records = useMemo(() => {
-    if (!recordCache) return [] as T[]
+    if (!recordCache || recordIds.length === 0) return EMPTY_RECORDS as T[]
     return recordIds
       .map((id: string) => recordCache.get(id) as T | undefined)
       .filter((record: T | undefined): record is T => record !== undefined)
   }, [recordCache, recordIds])
 
-  // Check if any records are still loading
-  const isLoadingRecords = useMemo(() => {
-    if (!recordIds.length) return false
-    // Records are loading if we have fewer records than IDs, and some are pending/loading
-    if (records.length < recordIds.length) {
-      const hasLoading = recordIds.some((id: string) => {
-        const recordId = toRecordId(entityDefinitionId, id)
-        return loadingIds.has(recordId) || pendingIds.has(recordId)
-      })
-      return hasLoading
+  // Scoped boolean selector: only re-renders when THIS list's loading state flips,
+  // rather than subscribing to the global loadingIds / pendingFetchIds Sets.
+  const hasMissingRecords = recordIds.length > 0 && records.length < recordIds.length
+  const isLoadingRecords = useRecordStore((s) => {
+    if (!hasMissingRecords) return false
+    for (const id of recordIds) {
+      const recordId = toRecordId(entityDefinitionId, id)
+      if (s.loadingIds.has(recordId) || s.pendingFetchIds.has(recordId)) {
+        return true
+      }
     }
     return false
-  }, [recordIds, records.length, loadingIds, pendingIds, entityDefinitionId])
+  })
 
   return {
     recordIds,

@@ -2,11 +2,14 @@
 
 import { type Database, schema, type Transaction } from '@auxx/database'
 import { isSelfReferentialRelationship, type RelationshipConfig } from '@auxx/types/custom-field'
-import { and, eq } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 
 // ============================================================================
-// TYPES
+// CONSTANTS & TYPES
 // ============================================================================
+
+/** Safety cap for recursive hierarchy traversal to prevent runaway queries */
+const MAX_TRAVERSAL_DEPTH = 100
 
 /** Context for validation operations */
 export interface ValidationContext {
@@ -18,6 +21,134 @@ export interface ValidationContext {
 export interface ValidationResult {
   valid: boolean
   error?: string
+}
+
+interface AncestorInfo {
+  depth: number
+  hasCycle: boolean
+}
+
+interface DescendantInfo {
+  ids: Set<string>
+  maxDepth: number
+}
+
+// ============================================================================
+// RECURSIVE CTE HELPERS
+// ============================================================================
+
+/**
+ * Walk ancestors upward from `startEntityId` in a single `WITH RECURSIVE` query.
+ * Returns the ancestor depth of `startEntityId` and whether a cycle (or
+ * `targetEntityId`, if provided) is encountered along the chain.
+ */
+async function getAncestorInfo(
+  ctx: ValidationContext,
+  startEntityId: string,
+  parentFieldId: string,
+  targetEntityId: string | null = null
+): Promise<AncestorInfo> {
+  const cyclePredicate = targetEntityId
+    ? sql`COALESCE(BOOL_OR(is_cycle OR ancestor_id = ${targetEntityId}), false)`
+    : sql`COALESCE(BOOL_OR(is_cycle), false)`
+
+  const result = await ctx.db.execute(sql`
+    WITH RECURSIVE ancestors AS (
+      SELECT
+        fv."relatedEntityId" AS ancestor_id,
+        1 AS depth,
+        ARRAY[${startEntityId}::text, fv."relatedEntityId"] AS path,
+        (fv."relatedEntityId" = ${startEntityId}) AS is_cycle
+      FROM ${schema.FieldValue} fv
+      WHERE fv."entityId" = ${startEntityId}
+        AND fv."fieldId" = ${parentFieldId}
+        AND fv."organizationId" = ${ctx.organizationId}
+        AND fv."relatedEntityId" IS NOT NULL
+
+      UNION ALL
+
+      SELECT
+        fv."relatedEntityId" AS ancestor_id,
+        a.depth + 1 AS depth,
+        a.path || fv."relatedEntityId",
+        (fv."relatedEntityId" = ANY(a.path)) AS is_cycle
+      FROM ancestors a
+      JOIN ${schema.FieldValue} fv
+        ON fv."entityId" = a.ancestor_id
+       AND fv."fieldId" = ${parentFieldId}
+       AND fv."organizationId" = ${ctx.organizationId}
+       AND fv."relatedEntityId" IS NOT NULL
+      WHERE NOT a.is_cycle
+        AND a.depth < ${MAX_TRAVERSAL_DEPTH}
+    )
+    SELECT
+      COALESCE(MAX(depth) FILTER (WHERE NOT is_cycle), 0)::int AS max_depth,
+      ${cyclePredicate} AS has_cycle
+    FROM ancestors
+  `)
+
+  const row = result.rows[0] as { max_depth?: number; has_cycle?: boolean } | undefined
+  return {
+    depth: Number(row?.max_depth ?? 0),
+    hasCycle: Boolean(row?.has_cycle ?? false),
+  }
+}
+
+/**
+ * Walk descendants downward from `entityId` in a single `WITH RECURSIVE` query.
+ * Returns all reachable descendant entity IDs and the maximum depth below `entityId`.
+ */
+async function getDescendantInfo(
+  ctx: ValidationContext,
+  entityId: string,
+  parentFieldId: string
+): Promise<DescendantInfo> {
+  const result = await ctx.db.execute(sql`
+    WITH RECURSIVE descendants AS (
+      SELECT
+        fv."entityId" AS entity_id,
+        1 AS depth,
+        ARRAY[${entityId}::text, fv."entityId"] AS path
+      FROM ${schema.FieldValue} fv
+      WHERE fv."relatedEntityId" = ${entityId}
+        AND fv."fieldId" = ${parentFieldId}
+        AND fv."organizationId" = ${ctx.organizationId}
+        AND fv."entityId" <> ${entityId}
+
+      UNION ALL
+
+      SELECT
+        fv."entityId" AS entity_id,
+        d.depth + 1 AS depth,
+        d.path || fv."entityId"
+      FROM descendants d
+      JOIN ${schema.FieldValue} fv
+        ON fv."relatedEntityId" = d.entity_id
+       AND fv."fieldId" = ${parentFieldId}
+       AND fv."organizationId" = ${ctx.organizationId}
+      WHERE NOT (fv."entityId" = ANY(d.path))
+        AND d.depth < ${MAX_TRAVERSAL_DEPTH}
+    )
+    SELECT
+      entity_id,
+      MAX(depth)::int AS max_depth
+    FROM descendants
+    GROUP BY entity_id
+  `)
+
+  const rows = result.rows as { entity_id: string; max_depth: number }[]
+  const ids = new Set<string>()
+  let maxDepth = 0
+
+  for (const row of rows) {
+    ids.add(row.entity_id)
+    const depth = Number(row.max_depth)
+    if (depth > maxDepth) {
+      maxDepth = depth
+    }
+  }
+
+  return { ids, maxDepth }
 }
 
 // ============================================================================
@@ -43,30 +174,8 @@ export async function hasCircularReference(
   if (!newParentId) return false
   if (entityId === newParentId) return true // Self-reference
 
-  const visited = new Set<string>([entityId])
-  let currentId: string | null = newParentId
-
-  while (currentId) {
-    if (visited.has(currentId)) {
-      return true // Circular!
-    }
-    visited.add(currentId)
-
-    // Get parent of current entity
-    const parentValue: { relatedEntityId: string | null } | undefined =
-      await ctx.db.query.FieldValue.findFirst({
-        where: and(
-          eq(schema.FieldValue.entityId, currentId),
-          eq(schema.FieldValue.fieldId, parentFieldId),
-          eq(schema.FieldValue.organizationId, ctx.organizationId)
-        ),
-        columns: { relatedEntityId: true },
-      })
-
-    currentId = parentValue?.relatedEntityId ?? null
-  }
-
-  return false
+  const { hasCycle } = await getAncestorInfo(ctx, newParentId, parentFieldId, entityId)
+  return hasCycle
 }
 
 // ============================================================================
@@ -87,24 +196,7 @@ export async function calculateDepth(
   entityId: string,
   parentFieldId: string
 ): Promise<number> {
-  let depth = 0
-  let currentId: string | null = entityId
-
-  while (currentId) {
-    const parentValue: { relatedEntityId: string | null } | undefined =
-      await ctx.db.query.FieldValue.findFirst({
-        where: and(
-          eq(schema.FieldValue.entityId, currentId),
-          eq(schema.FieldValue.fieldId, parentFieldId),
-          eq(schema.FieldValue.organizationId, ctx.organizationId)
-        ),
-        columns: { relatedEntityId: true },
-      })
-
-    currentId = parentValue?.relatedEntityId ?? null
-    if (currentId) depth++
-  }
-
+  const { depth } = await getAncestorInfo(ctx, entityId, parentFieldId)
   return depth
 }
 
@@ -114,7 +206,7 @@ export async function calculateDepth(
 
 /**
  * Get all descendant IDs of an entity in a hierarchy.
- * Uses breadth-first traversal to find all children, grandchildren, etc.
+ * Uses a recursive CTE to find all children, grandchildren, etc.
  *
  * @param ctx - Database context
  * @param entityId - The root entity
@@ -126,77 +218,8 @@ export async function getDescendantIds(
   entityId: string,
   parentFieldId: string
 ): Promise<Set<string>> {
-  const descendants = new Set<string>()
-  const queue: string[] = [entityId]
-
-  while (queue.length > 0) {
-    const currentId = queue.shift()!
-
-    // Find all entities where parentFieldId = currentId
-    const children = await ctx.db
-      .select({ entityId: schema.FieldValue.entityId })
-      .from(schema.FieldValue)
-      .where(
-        and(
-          eq(schema.FieldValue.fieldId, parentFieldId),
-          eq(schema.FieldValue.relatedEntityId, currentId),
-          eq(schema.FieldValue.organizationId, ctx.organizationId)
-        )
-      )
-
-    for (const child of children) {
-      if (!descendants.has(child.entityId)) {
-        descendants.add(child.entityId)
-        queue.push(child.entityId)
-      }
-    }
-  }
-
-  return descendants
-}
-
-// ============================================================================
-// MAX DESCENDANT DEPTH
-// ============================================================================
-
-/**
- * Get the maximum depth among descendants of an entity.
- * Used to validate that moving an entity won't cause descendants to exceed max depth.
- */
-async function getMaxDescendantDepth(
-  ctx: ValidationContext,
-  entityId: string,
-  parentFieldId: string,
-  descendants: Set<string>
-): Promise<number> {
-  if (descendants.size === 0) return 0
-
-  let maxDepth = 0
-
-  // For each descendant, calculate its depth relative to entityId
-  for (const descendantId of descendants) {
-    let depth = 0
-    let currentId: string | null = descendantId
-
-    while (currentId && currentId !== entityId) {
-      const parentValue: { relatedEntityId: string | null } | undefined =
-        await ctx.db.query.FieldValue.findFirst({
-          where: and(
-            eq(schema.FieldValue.entityId, currentId),
-            eq(schema.FieldValue.fieldId, parentFieldId),
-            eq(schema.FieldValue.organizationId, ctx.organizationId)
-          ),
-          columns: { relatedEntityId: true },
-        })
-
-      currentId = parentValue?.relatedEntityId ?? null
-      depth++
-    }
-
-    maxDepth = Math.max(maxDepth, depth)
-  }
-
-  return maxDepth
+  const { ids } = await getDescendantInfo(ctx, entityId, parentFieldId)
+  return ids
 }
 
 // ============================================================================
@@ -228,27 +251,45 @@ export async function validateSelfReferentialChange(
     return { valid: true } // Not self-referential, no special validation
   }
 
+  if (!newRelatedId) {
+    return { valid: true }
+  }
+
   const constraints = relationship.constraints ?? {}
 
   // Default: prevent circular references unless explicitly disabled
   const preventCircular = constraints.preventCircular !== false
+  const hasMaxDepth = constraints.maxDepth !== undefined
 
-  // Check for circular reference
-  if (preventCircular && newRelatedId) {
-    const isCircular = await hasCircularReference(ctx, entityId, newRelatedId, fieldId)
-    if (isCircular) {
-      return {
-        valid: false,
-        error: 'This would create a circular reference',
-      }
+  if (preventCircular && entityId === newRelatedId) {
+    return {
+      valid: false,
+      error: 'This would create a circular reference',
+    }
+  }
+
+  if (!preventCircular && !hasMaxDepth) {
+    return { valid: true }
+  }
+
+  // Single recursive CTE computes both circularity and parent depth
+  const ancestorInfo = await getAncestorInfo(
+    ctx,
+    newRelatedId,
+    fieldId,
+    preventCircular ? entityId : null
+  )
+
+  if (preventCircular && ancestorInfo.hasCycle) {
+    return {
+      valid: false,
+      error: 'This would create a circular reference',
     }
   }
 
   // Check max depth constraint
-  if (constraints.maxDepth !== undefined && newRelatedId) {
-    // Calculate new depth: depth of new parent + 1
-    const parentDepth = await calculateDepth(ctx, newRelatedId, fieldId)
-    const newDepth = parentDepth + 1
+  if (constraints.maxDepth !== undefined) {
+    const newDepth = ancestorInfo.depth + 1
 
     if (newDepth > constraints.maxDepth) {
       return {
@@ -257,9 +298,8 @@ export async function validateSelfReferentialChange(
       }
     }
 
-    // Also check if this entity has descendants that would exceed max depth
-    const descendants = await getDescendantIds(ctx, entityId, fieldId)
-    const descendantMaxDepth = await getMaxDescendantDepth(ctx, entityId, fieldId, descendants)
+    // Single recursive CTE computes descendant set + max descendant depth
+    const { maxDepth: descendantMaxDepth } = await getDescendantInfo(ctx, entityId, fieldId)
     const totalDepth = newDepth + descendantMaxDepth
 
     if (totalDepth > constraints.maxDepth) {

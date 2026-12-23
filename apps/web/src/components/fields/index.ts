@@ -15,7 +15,7 @@ export {
   useFieldNavigation,
   useFieldNavigationOptional,
 } from './field-navigation-context'
-export { useDynamicFieldOptions, useFieldDynamicOptions } from './hooks/use-dynamic-field-options'
+export { useDynamicFieldOptions } from './hooks/use-dynamic-field-options'
 // Hooks
 export { useFieldPopoverCoordination } from './hooks/use-field-popover-coordination'
 // Input components

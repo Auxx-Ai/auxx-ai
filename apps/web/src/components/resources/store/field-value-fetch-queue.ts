@@ -4,7 +4,6 @@ import type { CellSyncInfo } from '@auxx/lib/data-connectors/client'
 import type { AiStatus, AiValueMetadata } from '@auxx/lib/realtime/client'
 import type { RecordId } from '@auxx/lib/resources/client'
 import { fieldRefToKey, isResourceFieldId, type ResourceFieldId } from '@auxx/types/field'
-import { generateId } from '@auxx/utils/generateId'
 import { buildCanonicalFieldValueKey, canonicalizeFieldRef } from '../utils/canonicalize-field-ref'
 import { getNormalizedRecordId, tryNormalizeRecordId } from '../utils/normalize-record-id'
 import { ensureCalcValue } from './calc-value-computer'
@@ -394,33 +393,49 @@ class FieldValueFetchQueue {
     { silent = false }: { silent?: boolean } = {}
   ) {
     const generation = this.generation
-    const keys = entriesToFetch.map((e) => e.key)
-    const batchId = generateId('batch')
 
-    // Mark as loading
-    if (!silent) useFieldValueStore.getState().startLoading(batchId, keys)
-
-    // Group by unique recordIds and fieldRefs (stable keys, no JSON round-trip)
-    const recordIds = [...new Set(entriesToFetch.map((e) => e.recordId))]
-    const fieldRefsByKey = new Map<string, FieldReference>()
+    // Partition by entity prefix so records from different entity definitions
+    // enqueued in the same window never cross-multiply their fieldRefs or
+    // null-backfill mismatched entity/field pairs.
+    const partitions = new Map<string, QueueEntry[]>()
     for (const entry of entriesToFetch) {
-      // entry.fieldRef is always normalized at enqueue — key it directly
-      const refKey = fieldRefToKey(entry.fieldRef)
-      if (!fieldRefsByKey.has(refKey)) fieldRefsByKey.set(refKey, entry.fieldRef)
+      const entityPrefix = entry.recordId.split(':')[0] ?? ''
+      let bucket = partitions.get(entityPrefix)
+      if (!bucket) {
+        bucket = []
+        partitions.set(entityPrefix, bucket)
+      }
+      bucket.push(entry)
     }
-    const fieldRefs = [...fieldRefsByKey.values()]
 
-    try {
+    const partitionTasks = [...partitions.values()].map((partitionEntries) => {
+      // Group by unique recordIds and fieldRefs within this entity partition
+      const recordIds = [...new Set(partitionEntries.map((e) => e.recordId))]
+      const fieldRefsByKey = new Map<string, FieldReference>()
+      for (const entry of partitionEntries) {
+        // entry.fieldRef is always normalized at enqueue — key it directly
+        const refKey = fieldRefToKey(entry.fieldRef)
+        if (!fieldRefsByKey.has(refKey)) fieldRefsByKey.set(refKey, entry.fieldRef)
+      }
+      const fieldRefs = [...fieldRefsByKey.values()]
       // Chunk recordIds to avoid API limits
       const chunks = this.chunkArray(recordIds, BATCH_SIZE)
+      return { recordIds, fieldRefs, chunks }
+    })
 
-      const results = await Promise.allSettled(
-        chunks.map((chunkRecordIds) =>
-          this.fetchFn!({
-            recordIds: chunkRecordIds,
-            fieldReferences: fieldRefs,
-          })
-        )
+    try {
+      const partitionResults = await Promise.all(
+        partitionTasks.map(async ({ recordIds, fieldRefs, chunks }) => {
+          const results = await Promise.allSettled(
+            chunks.map((chunkRecordIds) =>
+              this.fetchFn!({
+                recordIds: chunkRecordIds,
+                fieldReferences: fieldRefs,
+              })
+            )
+          )
+          return { recordIds, fieldRefs, chunks, results }
+        })
       )
 
       // Org switched while in flight — discard entirely; the new org's stores
@@ -436,36 +451,39 @@ class FieldValueFetchQueue {
       }> = []
       // Contributing data-connector sync states to rehydrate (mirrors aiEntries).
       const syncByKey = new Map<FieldValueKey, CellSyncInfo>()
-      // Records whose chunk came back. A failed chunk says nothing about its values.
-      const answeredRecordIds = new Set<RecordId>()
-      results.forEach((result, i) => {
-        if (result.status === 'fulfilled') {
-          for (const recordId of chunks[i]!) answeredRecordIds.add(recordId)
-          for (const v of result.value.values) {
-            const key = buildFieldValueKey(v.recordId as RecordId, v.fieldRef)
-            entriesMap.set(key, v.value)
-            if (v.aiStatus != null) {
-              aiEntries.push({ key, aiStatus: v.aiStatus, aiMetadata: v.aiMetadata ?? null })
-            }
-            if (v.sync != null) {
-              syncByKey.set(key, v.sync)
-            }
-          }
-        } else {
-          console.warn('[FieldValueFetchQueue] Chunk fetch failed:', result.reason)
-        }
-      })
-
-      // Compute all requested combinations (server evaluates the cross
-      // product, so null-backfill must cover it too)
+      // Compute all requested combinations per partition (server evaluates each
+      // partition's cross product, never across different entity definitions).
       const allRequestedCombinations = new Set<FieldValueKey>()
       const answeredCombinations = new Set<FieldValueKey>()
-      for (const recordId of recordIds) {
-        const answered = answeredRecordIds.has(recordId)
-        for (const fieldRef of fieldRefs) {
-          const key = buildFieldValueKey(recordId, fieldRef)
-          allRequestedCombinations.add(key)
-          if (answered) answeredCombinations.add(key)
+
+      for (const { recordIds, fieldRefs, chunks, results } of partitionResults) {
+        // Records whose chunk came back. A failed chunk says nothing about its values.
+        const answeredRecordIds = new Set<RecordId>()
+        results.forEach((result, i) => {
+          if (result.status === 'fulfilled') {
+            for (const recordId of chunks[i]!) answeredRecordIds.add(recordId)
+            for (const v of result.value.values) {
+              const key = buildFieldValueKey(v.recordId as RecordId, v.fieldRef)
+              entriesMap.set(key, v.value)
+              if (v.aiStatus != null) {
+                aiEntries.push({ key, aiStatus: v.aiStatus, aiMetadata: v.aiMetadata ?? null })
+              }
+              if (v.sync != null) {
+                syncByKey.set(key, v.sync)
+              }
+            }
+          } else {
+            console.warn('[FieldValueFetchQueue] Chunk fetch failed:', result.reason)
+          }
+        })
+
+        for (const recordId of recordIds) {
+          const answered = answeredRecordIds.has(recordId)
+          for (const fieldRef of fieldRefs) {
+            const key = buildFieldValueKey(recordId, fieldRef)
+            allRequestedCombinations.add(key)
+            if (answered) answeredCombinations.add(key)
+          }
         }
       }
 
@@ -490,9 +508,14 @@ class FieldValueFetchQueue {
       useFieldValueStore.getState().setValues(entries)
 
       // Rehydrate AI markers so sparkle badges survive refresh.
-      const setAiState = useFieldValueStore.getState().setAiState
-      for (const entry of aiEntries) {
-        setAiState(entry.key, entry.aiStatus, entry.aiMetadata)
+      if (aiEntries.length > 0) {
+        useFieldValueStore.getState().setAiStatesBatch(
+          aiEntries.map((entry) => ({
+            key: entry.key,
+            status: entry.aiStatus,
+            metadata: entry.aiMetadata,
+          }))
+        )
       }
 
       // Rehydrate contributing data-connector sync states so the cell badge
@@ -500,16 +523,15 @@ class FieldValueFetchQueue {
       // cross product — the server emits `sync` even for cells with no stored
       // row — so a combination it stayed silent on clears its badge rather than
       // keeping a state the last sync run has since ended.
-      const setManagedState = useFieldValueStore.getState().setManagedState
-      for (const key of answeredCombinations) {
-        setManagedState(key, syncByKey.get(key) ?? null)
+      if (answeredCombinations.size > 0) {
+        const managedEntries: Array<{ key: FieldValueKey; info: CellSyncInfo | null }> = []
+        for (const key of answeredCombinations) {
+          managedEntries.push({ key, info: syncByKey.get(key) ?? null })
+        }
+        useFieldValueStore.getState().setManagedStatesBatch(managedEntries)
       }
     } catch (error) {
       console.error('[FieldValueFetchQueue] Fetch failed:', error)
-    } finally {
-      if (!silent && generation === this.generation) {
-        useFieldValueStore.getState().finishLoading(batchId)
-      }
     }
   }
 

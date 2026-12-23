@@ -5,37 +5,10 @@ import { useMemo } from 'react'
 import {
   DYNAMIC_OPTIONS_REGISTRY,
   type DynamicOption,
-  getDynamicOptionsEntry,
 } from '../registries/dynamic-options-registry'
 
 /**
- * Hook to fetch dynamic options for a single field.
- * Returns options array if field has dynamicOptionsKey, otherwise undefined.
- */
-export function useFieldDynamicOptions(field: ResourceField | undefined): {
-  options: DynamicOption[] | undefined
-  isLoading: boolean
-} {
-  const key = field?.dynamicOptionsKey
-
-  // Get registry entry (stable reference)
-  const entry = useMemo(() => (key ? getDynamicOptionsEntry(key) : undefined), [key])
-
-  // Call the hook (must be called unconditionally)
-  const result = entry?.useOptions(true) ?? { data: undefined, isLoading: false }
-
-  return {
-    options: result.data,
-    isLoading: result.isLoading,
-  }
-}
-
-/**
  * Hook to enrich fields with dynamic options.
- * Replaces the old useDynamicFieldOptions hook.
- *
- * NOTE: This is a compatibility layer. In the new architecture,
- * options are loaded per-field in PropertyRow via useFieldDynamicOptions.
  */
 export function useDynamicFieldOptions(fields: ResourceField[]): {
   fields: ResourceField[]

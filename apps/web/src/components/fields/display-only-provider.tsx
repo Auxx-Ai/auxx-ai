@@ -1,7 +1,7 @@
 // apps/web/src/components/fields/display-only-provider.tsx
 
 import type { ResourceField } from '@auxx/lib/resources/client'
-import { createContext, type ReactNode, useContext } from 'react'
+import { createContext, type ReactNode, useContext, useMemo } from 'react'
 
 /**
  * Minimal context value for display-only field rendering.
@@ -33,8 +33,15 @@ interface DisplayOnlyProviderProps {
  * or editing capabilities (e.g., in preview panels, read-only views).
  */
 export function DisplayOnlyProvider({ field, value, children }: DisplayOnlyProviderProps) {
-  const contextValue: DisplayOnlyContextValue = { field, value }
+  const contextValue = useMemo<DisplayOnlyContextValue>(() => ({ field, value }), [field, value])
   return <DisplayOnlyContext.Provider value={contextValue}>{children}</DisplayOnlyContext.Provider>
+}
+
+/**
+ * Optional hook to access display-only context without throwing.
+ */
+export function useOptionalDisplayOnlyContext() {
+  return useContext(DisplayOnlyContext)
 }
 
 /**

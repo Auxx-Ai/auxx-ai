@@ -161,11 +161,18 @@ export const tableViewRouter = createTRPCRouter({
    */
   listAll: capabilityProcedure.query(async ({ ctx }) => {
     const userCache = getUserCache()
-    const cachedViews = await userCache.get(
-      ctx.session.userId,
-      'userTableViews',
-      ctx.session.organizationId
-    )
+    const [cachedViews, preferenceRows] = await Promise.all([
+      userCache.get(ctx.session.userId, 'userTableViews', ctx.session.organizationId),
+      ctx.db
+        .select()
+        .from(schema.TableViewPreference)
+        .where(
+          and(
+            eq(schema.TableViewPreference.userId, ctx.session.userId),
+            eq(schema.TableViewPreference.organizationId, ctx.session.organizationId)
+          )
+        ),
+    ])
     // **Saved views stay on `canViewEntity`, deliberately** (plan v3/03 §6.2).
     // An org-authored saved view embeds a filter CONFIG and field references —
     // def-level information about a definition a grant-only member cannot see —
@@ -182,16 +189,6 @@ export const tableViewRouter = createTRPCRouter({
           view as typeof view & { config: ViewConfig | FieldViewConfig },
           ctx.capabilities,
           ctx.session.userId
-        )
-      )
-
-    const preferenceRows = await ctx.db
-      .select()
-      .from(schema.TableViewPreference)
-      .where(
-        and(
-          eq(schema.TableViewPreference.userId, ctx.session.userId),
-          eq(schema.TableViewPreference.organizationId, ctx.session.organizationId)
         )
       )
 

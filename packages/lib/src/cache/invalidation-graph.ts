@@ -29,11 +29,11 @@ export const INVALIDATION_GRAPH: Record<string, InvalidationMapping> = {
   'org.updated': ['orgProfile'],
   'org.deleted': [], // flush all, handled specially
 
-  // `recordRules` caches DB rules ONLY — system rules resolve per read now, so a
-  // customFields change no longer changes what this key holds. `created`/`updated`
-  // are kept as harmless redundancy; `deleted` is REQUIRED (below).
-  'custom-field.created': ['resources', 'customFields', 'recordRules', 'chartAccounts'],
-  'custom-field.updated': ['resources', 'customFields', 'recordRules'],
+  // `recordRules` caches DB rules ONLY — system rules resolve per read now, so
+  // `created`/`updated` do not change what this key holds. Only `deleted` busts
+  // `recordRules` (below) because a field delete cascades its RecordRules away (FK).
+  'custom-field.created': ['resources', 'customFields', 'chartAccounts'],
+  'custom-field.updated': ['resources', 'customFields'],
   // A field delete cascades its RecordRules away (FK) — bust the rules cache too.
   'custom-field.deleted': ['resources', 'customFields', 'recordRules', 'chartAccounts'],
 

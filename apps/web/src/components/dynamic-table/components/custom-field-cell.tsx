@@ -50,7 +50,7 @@ export const CustomFieldCell = memo(function CustomFieldCell({
   // Combined cell state: value, loading, AI, and managed markers through ONE
   // canonical key + ONE store subscription (hardening plan Part 6).
   // autoFetch ensures isLoading=true on first render (queues synchronously)
-  const { value, isLoading, sync } = useFieldCellState(recordId, fieldRef, {
+  const { value, isLoading, aiState, sync } = useFieldCellState(recordId, fieldRef, {
     autoFetch: true,
   })
 
@@ -98,7 +98,11 @@ export const CustomFieldCell = memo(function CustomFieldCell({
 
   const content =
     aiEnabled && field?.id != null && field.fieldType != null ? (
-      <AiCellOverlay recordId={recordId} fieldId={field.id as FieldId} fieldType={field.fieldType}>
+      <AiCellOverlay
+        recordId={recordId}
+        fieldId={field.id as FieldId}
+        fieldType={field.fieldType}
+        aiState={aiState}>
         {cell}
       </AiCellOverlay>
     ) : (

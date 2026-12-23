@@ -270,46 +270,35 @@ export const recordNumbering = {
   },
 }
 
-/** Seed the counter on first use, then add `count` and read the row back in one statement. */
+/** Seed or advance the counter by `count` and read the row back in one atomic statement. */
 async function advanceSequence(
   organizationId: string,
   scope: AnySequenceScope,
   count: number
 ): Promise<typeof schema.RecordSequence.$inferSelect> {
-  // First use: seed the row. onConflictDoNothing keys on the (organizationId, scope) unique.
-  await database
+  // Single atomic upsert: seeds `currentNumber = count` on first use, or increments the
+  // existing row by `count` on conflict, returning the updated row in one round-trip.
+  const now = new Date()
+  const [updated] = await database
     .insert(schema.RecordSequence)
     .values({
       organizationId,
       scope,
-      currentNumber: 0,
+      currentNumber: count,
       prefix: SCOPE_DEFAULTS[scope].prefix,
       paddingLength: 4,
       usePrefix: true,
-      updatedAt: new Date(),
+      updatedAt: now,
     })
-    .onConflictDoNothing({
+    .onConflictDoUpdate({
       target: [schema.RecordSequence.organizationId, schema.RecordSequence.scope],
+      set: {
+        currentNumber: sql`${schema.RecordSequence.currentNumber} + ${count}`,
+        updatedAt: now,
+      },
     })
-
-  // THE RACE FIX: atomic increment + read-back in one statement. The old code
-  // SELECTed, computed currentNumber+1 in JS, then UPDATEd — concurrent creates collided.
-  const [updated] = await database
-    .update(schema.RecordSequence)
-    .set({
-      currentNumber: sql`${schema.RecordSequence.currentNumber} + ${count}`,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(schema.RecordSequence.organizationId, organizationId),
-        eq(schema.RecordSequence.scope, scope)
-      )
-    )
     .returning()
 
-  // The upsert above guarantees the row exists, so an empty RETURNING means the counter was
-  // deleted between the two statements — surface it rather than crashing on `undefined`.
   if (!updated) {
     throw new NotFoundError(`Record sequence for scope "${scope}" is missing`)
   }

@@ -107,10 +107,12 @@ function build(f: ResourceField, over: { desc?: boolean; dateGranularity?: 'mont
 
 describe('buildGroupOrderBy', () => {
   it('SINGLE_SELECT ranks by option order over BOTH option keyspaces, then the key', () => {
-    const { keyExpr, orderBy } = build(status)
-    const key = render(keyExpr)
-    expect(key.sql).toContain('"FieldValue"."optionId"')
-    expect(key.sql).toContain('"FieldValue"."entityId" = "EntityInstance"."id"')
+    const { keyExpr, orderBy, joins } = build(status)
+    const joined = render(joins)
+    expect(joined.sql).toContain('LEFT JOIN LATERAL')
+    expect(joined.sql).toContain('"FieldValue"."optionId"')
+    expect(joined.sql).toContain('"FieldValue"."entityId" = "EntityInstance"."id"')
+    expect(render(keyExpr).sql).toContain('"_grp_fv"."val"')
 
     const order = render(orderBy)
     expect(order.sql).toMatch(/^array_position\(ARRAY\[\$\d+, \$\d+, \$\d+, \$\d+\]::text\[\]/)
@@ -120,43 +122,48 @@ describe('buildGroupOrderBy', () => {
   })
 
   it('SINGLE_SELECT folds a legacy `value` key onto its option id so one option is one group', () => {
-    const key = render(build(status).keyExpr)
-    expect(key.sql).toMatch(
+    const joined = render(build(status).joins)
+    expect(joined.sql).toMatch(
       /SELECT COALESCE\(\(ARRAY\[\$\d+, \$\d+\]::text\[\]\)\[array_position\(ARRAY\[\$\d+, \$\d+\]::text\[\], "FieldValue"\."optionId"\)\], "FieldValue"\."optionId"\)/
     )
-    expect(key.params.slice(0, 4)).toEqual(['opt_open', 'opt_done', 'open', 'done'])
+    expect(joined.params.slice(0, 4)).toEqual(['opt_open', 'opt_done', 'open', 'done'])
   })
 
   it('RELATIONSHIP ranks by the related displayName with the raw key as tie-break', () => {
-    const { keyExpr, orderBy } = build(company)
-    expect(render(keyExpr).sql).toContain('"FieldValue"."relatedEntityId"')
+    const { keyExpr, orderBy, joins } = build(company)
+    const joined = render(joins)
+    expect(joined.sql).toContain('"FieldValue"."relatedEntityId"')
+    expect(joined.sql).toContain('LEFT JOIN "EntityInstance" "_grp_rel"')
+    expect(render(keyExpr).sql).toContain('"_grp_fv"."relatedEntityId"')
     const [rank, tie] = orderBy.map((o) => render(o).sql)
-    expect(rank).toContain('SELECT "grp_ei"."displayName" FROM "EntityInstance" "grp_ei"')
+    expect(rank).toContain('"_grp_rel"."displayName"')
     expect(rank).toMatch(/ASC NULLS LAST$/)
     expect(tie).toBe(`${render(keyExpr).sql} ASC NULLS LAST`)
   })
 
   it('ACTOR reads split storage and ranks against the supplied actor order', () => {
-    const { keyExpr, orderBy } = build(owner)
-    expect(render(keyExpr).sql).toContain(
+    const { keyExpr, orderBy, joins } = build(owner)
+    expect(render(joins).sql).toContain(
       'COALESCE("FieldValue"."actorId", "FieldValue"."relatedEntityId")'
     )
+    expect(render(keyExpr).sql).toContain('"_grp_fv"."val"')
     const order = render(orderBy[0]!)
     expect(order.sql).toMatch(/^array_position\(ARRAY\[\$\d+, \$\d+\]::text\[\]/)
     expect(order.params.slice(0, 2)).toEqual(['u_amy', 'u_zed'])
   })
 
   it('CHECKBOX orders by the text key alone (false before true)', () => {
-    const { keyExpr, orderBy } = build(done)
-    expect(render(keyExpr).sql).toContain('"FieldValue"."valueBoolean"')
-    expect(render(keyExpr).sql).toMatch(/\)::text$/)
+    const { keyExpr, orderBy, joins } = build(done)
+    expect(render(joins).sql).toContain('"FieldValue"."valueBoolean"')
+    expect(render(keyExpr).sql).toContain('("_grp_fv"."val")::text')
     expect(orderBy).toHaveLength(1)
   })
 
   it('DATETIME buckets in the viewer timezone; DATE buckets in UTC', () => {
-    const dt = render(build(seen, { dateGranularity: 'month' }).keyExpr)
+    const dtBuilt = build(seen, { dateGranularity: 'month' })
+    const dt = render(dtBuilt.keyExpr)
     expect(dt.sql).toContain('to_char(date_trunc(')
-    expect(dt.sql).toContain('"FieldValue"."valueDate"')
+    expect(render(dtBuilt.joins).sql).toContain('"FieldValue"."valueDate"')
     expect(dt.params).toContain('Europe/Berlin')
     expect(dt.params).toContain('month')
 

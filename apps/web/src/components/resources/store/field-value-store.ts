@@ -30,12 +30,6 @@ export type { FieldValueKey } from '@auxx/types/field'
  */
 export type StoredFieldValue = TypedFieldValue | TypedFieldValue[] | unknown
 
-/** Loading state for a fetch batch */
-interface LoadingBatch {
-  keys: Set<string>
-  timestamp: number
-}
-
 /** Pending optimistic update state */
 interface PendingUpdate {
   value: StoredFieldValue
@@ -62,9 +56,6 @@ interface PendingAiState {
 interface CustomFieldValueState {
   /** Cached values by composite key (use Record for Zustand reactivity) */
   values: Record<FieldValueKey, StoredFieldValue>
-
-  /** Keys currently being fetched (for dedup) - keyed by batch ID */
-  loadingBatches: Record<string, LoadingBatch>
 
   /** Timestamp of last update per key (for staleness checks) */
   updatedAt: Record<FieldValueKey, number>
@@ -131,6 +122,18 @@ interface CustomFieldValueState {
   ) => void
 
   /**
+   * Apply confirmed AI markers to multiple cells in a single store update.
+   * `status=null` clears the marker; otherwise sets status + metadata.
+   */
+  setAiStatesBatch: (
+    entries: Array<{
+      key: FieldValueKey
+      status: AiStatus | null
+      metadata?: AiValueMetadata | null
+    }>
+  ) => void
+
+  /**
    * Optimistically set an AI marker while a stage-1 mutation is in flight.
    * Stores the previous marker so `rollbackAiState` can restore it if the
    * mutation errors.
@@ -152,11 +155,10 @@ interface CustomFieldValueState {
    */
   setManagedState: (key: FieldValueKey, info: CellSyncInfo | null) => void
 
-  /** Mark a batch of keys as loading */
-  startLoading: (batchId: string, keys: FieldValueKey[]) => void
-
-  /** Clear loading state for a batch */
-  finishLoading: (batchId: string) => void
+  /**
+   * Apply contributing data-connector sync states to multiple cells in a single store update.
+   */
+  setManagedStatesBatch: (entries: Array<{ key: FieldValueKey; info: CellSyncInfo | null }>) => void
 
   /** Mark keys as being fetched (called when queued, cleared when values arrive) */
   markFetching: (keys: FieldValueKey[]) => void
@@ -193,9 +195,6 @@ interface CustomFieldValueState {
   // ─────────────────────────────────────────────────────────────────
   // GETTERS (for imperative access)
   // ─────────────────────────────────────────────────────────────────
-
-  /** Check if a key is currently being fetched (legacy - checks loadingBatches) */
-  isKeyLoading: (key: FieldValueKey) => boolean
 
   /** Check if a key is being fetched (checks fetchingKeys - use this for loading state) */
   isKeyFetching: (key: FieldValueKey) => boolean
@@ -280,7 +279,6 @@ export function fieldValueKeyMatchesField(key: FieldValueKey, fieldRef: FieldRef
 export const useFieldValueStore = create<CustomFieldValueState>()(
   subscribeWithSelector((set, get) => ({
     values: {},
-    loadingBatches: {},
     updatedAt: {},
     pendingUpdates: {},
     aiStates: {},
@@ -387,11 +385,25 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
         const pending = state.pendingUpdates[key]
         if (!pending) return state
 
+        const now = Date.now()
         const { [key]: _, ...restPending } = state.pendingUpdates
+        const newValues: Record<FieldValueKey, StoredFieldValue> = {
+          ...state.values,
+          [key]: pending.original,
+        }
+        const newUpdatedAt: Record<FieldValueKey, number> = { ...state.updatedAt, [key]: now }
+
+        // Recompute dependent CALC values from the restored original value
+        const calcValues = computeDependentCalcValues([key], newValues)
+        for (const [calcKey, calcValue] of Object.entries(calcValues)) {
+          newValues[calcKey as FieldValueKey] = calcValue
+          newUpdatedAt[calcKey as FieldValueKey] = now
+        }
+
         return {
-          values: { ...state.values, [key]: pending.original },
+          values: newValues,
           pendingUpdates: restPending,
-          updatedAt: { ...state.updatedAt, [key]: Date.now() },
+          updatedAt: newUpdatedAt,
         }
       })
     },
@@ -411,6 +423,27 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
             [key]: { status, metadata: metadata ?? undefined },
           },
         }
+      })
+    },
+
+    setAiStatesBatch: (entries) => {
+      if (entries.length === 0) return
+      set((state) => {
+        let next: Record<FieldValueKey, AiCellState> | null = null
+        for (const { key, status, metadata } of entries) {
+          const current = (next ?? state.aiStates)[key]
+          if (status === null) {
+            if (current === undefined) continue
+            if (!next) next = { ...state.aiStates }
+            delete next[key]
+          } else {
+            const nextMeta = metadata ?? undefined
+            if (current && current.status === status && current.metadata === nextMeta) continue
+            if (!next) next = { ...state.aiStates }
+            next[key] = { status, metadata: nextMeta }
+          }
+        }
+        return next ? { aiStates: next } : state
       })
     },
 
@@ -479,19 +512,30 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
       })
     },
 
-    startLoading: (batchId, keys) => {
-      set((state) => ({
-        loadingBatches: {
-          ...state.loadingBatches,
-          [batchId]: { keys: new Set(keys), timestamp: Date.now() },
-        },
-      }))
-    },
-
-    finishLoading: (batchId) => {
+    setManagedStatesBatch: (entries) => {
+      if (entries.length === 0) return
       set((state) => {
-        const { [batchId]: _, ...rest } = state.loadingBatches
-        return { loadingBatches: rest }
+        let next: Record<FieldValueKey, CellSyncInfo> | null = null
+        for (const { key, info } of entries) {
+          const current = (next ?? state.managedStates)[key]
+          if (info === null) {
+            if (current === undefined) continue
+            if (!next) next = { ...state.managedStates }
+            delete next[key]
+          } else {
+            if (
+              current &&
+              current.connectorId === info.connectorId &&
+              current.state === info.state &&
+              current.willOverwrite === info.willOverwrite
+            ) {
+              continue
+            }
+            if (!next) next = { ...state.managedStates }
+            next[key] = info
+          }
+        }
+        return next ? { managedStates: next } : state
       })
     },
 
@@ -639,7 +683,6 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
     clearAll: () => {
       set({
         values: {},
-        loadingBatches: {},
         updatedAt: {},
         pendingUpdates: {},
         aiStates: {},
@@ -651,14 +694,6 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
     },
 
     // ─── GETTERS ────────────────────────────────────────────────────
-
-    isKeyLoading: (key) => {
-      const { loadingBatches } = get()
-      for (const batch of Object.values(loadingBatches)) {
-        if (batch.keys.has(key)) return true
-      }
-      return false
-    },
 
     isKeyFetching: (key) => key in get().fetchingKeys,
 

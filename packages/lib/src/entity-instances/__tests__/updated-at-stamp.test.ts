@@ -176,8 +176,8 @@ describe('D-7 stamp-or-not decisions', () => {
   it('touchEntityInteraction does NOT stamp updatedAt (bookkeeping)', async () => {
     await touchEntityInteraction(['inst-1'], ORG, 'msg-1', new Date('2026-08-21T10:00:00Z'))
 
-    // Two UPDATEs: first-wins pair and last-wins pair — neither carries updatedAt.
-    expect(h.setPayloads).toHaveLength(2)
+    // Single atomic UPDATE covering both first-wins and last-wins pairs — never carries updatedAt.
+    expect(h.setPayloads).toHaveLength(1)
     for (const payload of h.setPayloads) {
       expect('updatedAt' in payload).toBe(false)
     }

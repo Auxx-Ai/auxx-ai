@@ -1025,8 +1025,7 @@ export class RecordPickerService {
       })
     )
 
-    await this.attachRecordSources(result)
-    await this.attachRecordEditStamps(result)
+    await Promise.all([this.attachRecordSources(result), this.attachRecordEditStamps(result)])
     return result
   }
 

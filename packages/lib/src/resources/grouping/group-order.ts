@@ -15,9 +15,16 @@ import type { GroupByInput } from './types'
 /** Storage kind that decides a group's key and rank expressions. */
 type GroupKind = 'select' | 'relationship' | 'actor' | 'checkbox' | 'date' | 'datetime'
 
-/** The SQL a grouped query needs: the raw text key and the ORDER BY that keeps groups contiguous. */
+/** The SQL a grouped query needs: optional lateral joins, the raw text key, and the ORDER BY that keeps groups contiguous. */
 export interface GroupOrder {
   field: ResourceField
+  /**
+   * Optional `LEFT JOIN LATERAL` / `LEFT JOIN` fragments that evaluate the
+   * `"FieldValue"` lookup (and related `"EntityInstance"` for relationships)
+   * once per row. Empty for direct `EntityInstance` columns. Must be attached
+   * to any query that references `keyExpr` or `orderBy`.
+   */
+  joins: SQL[]
   /** Text group key per row; `NULL` is the "No value" group. */
   keyExpr: SQL
   /** `[rank, key]` (or `[key]`), NULLS LAST under both directions. */
@@ -140,16 +147,28 @@ export async function loadActorGroupOrder(organizationId: string): Promise<strin
     .map(([id]) => id)
 }
 
-/** The row's single stored value for a custom field — same subquery shape as `buildOrderBySql`. */
-function fieldValueSubquery(column: SQL, fieldId: string, context: EntityQueryContext): SQL {
-  return sql`(
+/** Reference to the outer EntityInstance's organizationId column for tenant-scoped FieldValue lookups. */
+function outerOrgIdRef(context: EntityQueryContext): SQL {
+  return context.outerTable.organizationId
+    ? sql`${context.outerTable.organizationId}`
+    : sql.raw('"EntityInstance"."organizationId"')
+}
+
+/**
+ * Lateral join computing the row's single stored value for a custom field once
+ * per row, so SELECT, WHERE (`excludeGroupKeys`), and ORDER BY all reference
+ * `"_grp_fv"` directly instead of repeating correlated subqueries.
+ */
+function fieldValueLateralJoin(column: SQL, fieldId: string, context: EntityQueryContext): SQL {
+  return sql`LEFT JOIN LATERAL (
       SELECT ${column}
       FROM "FieldValue"
-      WHERE "FieldValue"."entityId" = ${context.outerTable.id}
+      WHERE "FieldValue"."organizationId" = ${outerOrgIdRef(context)}
+        AND "FieldValue"."entityId" = ${context.outerTable.id}
         AND "FieldValue"."fieldId" = ${fieldId}
       ORDER BY "FieldValue"."sortKey" ASC
       LIMIT 1
-    )`
+    ) AS "_grp_fv" ON true`
 }
 
 /** The real `EntityInstance` column behind a system field, when it has one (else FieldValue). */
@@ -159,38 +178,71 @@ export function directColumn(field: ResourceField, context: EntityQueryContext) 
   return column && typeof column === 'object' && 'name' in column ? column : undefined
 }
 
-function rawValueExpr(field: ResourceField, kind: GroupKind, context: EntityQueryContext): SQL {
+function buildGroupSource(
+  field: ResourceField,
+  kind: GroupKind,
+  context: EntityQueryContext
+): { raw: SQL; joins: SQL[]; relDisplayNameExpr?: SQL } {
   const column = directColumn(field, context)
-  if (column && kind === 'select') return canonicalOptionKey(sql`(${column})::text`, field)
+  if (column && kind === 'select') {
+    return { raw: canonicalOptionKey(sql`(${column})::text`, field), joins: [] }
+  }
   if (column) {
     // A naive `timestamp` column holds UTC; make it a timestamptz before bucketing.
     const withTimezone = (column as { withTimezone?: boolean }).withTimezone
     if ((kind === 'date' || kind === 'datetime') && withTimezone === false) {
-      return sql`(${column} AT TIME ZONE 'UTC')`
+      return { raw: sql`(${column} AT TIME ZONE 'UTC')`, joins: [] }
     }
-    return sql`${column}`
+    return { raw: sql`${column}`, joins: [] }
   }
   const fieldId = field.id || field.key
   switch (kind) {
     case 'select':
-      return fieldValueSubquery(
-        canonicalOptionKey(sql`"FieldValue"."optionId"`, field),
-        fieldId,
-        context
-      )
+      return {
+        raw: sql`"_grp_fv"."val"`,
+        joins: [
+          fieldValueLateralJoin(
+            sql`${canonicalOptionKey(sql`"FieldValue"."optionId"`, field)} AS "val"`,
+            fieldId,
+            context
+          ),
+        ],
+      }
     case 'relationship':
-      return fieldValueSubquery(sql`"FieldValue"."relatedEntityId"`, fieldId, context)
+      return {
+        raw: sql`"_grp_fv"."relatedEntityId"`,
+        joins: [
+          fieldValueLateralJoin(
+            sql`"FieldValue"."relatedEntityId" AS "relatedEntityId"`,
+            fieldId,
+            context
+          ),
+          sql`LEFT JOIN "EntityInstance" "_grp_rel" ON "_grp_rel"."id" = "_grp_fv"."relatedEntityId" AND "_grp_rel"."organizationId" = ${outerOrgIdRef(context)}`,
+        ],
+        relDisplayNameExpr: sql`"_grp_rel"."displayName"`,
+      }
     case 'actor':
-      return fieldValueSubquery(
-        sql`COALESCE("FieldValue"."actorId", "FieldValue"."relatedEntityId")`,
-        fieldId,
-        context
-      )
+      return {
+        raw: sql`"_grp_fv"."val"`,
+        joins: [
+          fieldValueLateralJoin(
+            sql`COALESCE("FieldValue"."actorId", "FieldValue"."relatedEntityId") AS "val"`,
+            fieldId,
+            context
+          ),
+        ],
+      }
     case 'checkbox':
-      return fieldValueSubquery(sql`"FieldValue"."valueBoolean"`, fieldId, context)
+      return {
+        raw: sql`"_grp_fv"."val"`,
+        joins: [fieldValueLateralJoin(sql`"FieldValue"."valueBoolean" AS "val"`, fieldId, context)],
+      }
     case 'date':
     case 'datetime':
-      return fieldValueSubquery(sql`"FieldValue"."valueDate"`, fieldId, context)
+      return {
+        raw: sql`"_grp_fv"."val"`,
+        joins: [fieldValueLateralJoin(sql`"FieldValue"."valueDate" AS "val"`, fieldId, context)],
+      }
   }
 }
 
@@ -207,12 +259,13 @@ export function buildGroupOrderBy(params: {
   context: EntityQueryContext
   timezone: string
   actorOrder?: readonly string[]
+  organizationId?: string
 }): GroupOrder {
   const { field, groupBy, context } = params
   const kind = groupKind(field)
   if (!kind) throw new UnprocessableEntityError(`Field '${field.label}' cannot be grouped by`)
 
-  const raw = rawValueExpr(field, kind, context)
+  const { raw, joins, relDisplayNameExpr } = buildGroupSource(field, kind, context)
   const granularity: GroupDateGranularity = groupBy.dateGranularity ?? 'day'
   const keyExpr =
     kind === 'date'
@@ -231,7 +284,9 @@ export function buildGroupOrderBy(params: {
       case 'actor':
         return sql`array_position(${textArray(params.actorOrder ?? [])}, ${key})`
       case 'relationship':
-        return sql`(SELECT "grp_ei"."displayName" FROM "EntityInstance" "grp_ei" WHERE "grp_ei"."id" = ${key})`
+        return params.organizationId
+          ? sql`(SELECT "grp_ei"."displayName" FROM "EntityInstance" "grp_ei" WHERE "grp_ei"."id" = ${key} AND "grp_ei"."organizationId" = ${params.organizationId})`
+          : sql`(SELECT "grp_ei"."displayName" FROM "EntityInstance" "grp_ei" WHERE "grp_ei"."id" = ${key})`
       default:
         // Checkbox ('false' < 'true') and date buckets ('YYYY-MM-DD') order by the key itself.
         return undefined
@@ -244,7 +299,13 @@ export function buildGroupOrderBy(params: {
     return rank ? [ordered(rank), ordered(key)] : [ordered(key)]
   }
 
-  return { field, keyExpr, orderBy: orderByKey(keyExpr), orderByKey }
+  // For RELATIONSHIP with a joined `_grp_rel`, rank directly on `"_grp_rel"."displayName"`
+  // instead of running a correlated subquery per row.
+  const orderBy = relDisplayNameExpr
+    ? [ordered(relDisplayNameExpr), ordered(keyExpr)]
+    : orderByKey(keyExpr)
+
+  return { field, joins, keyExpr, orderBy, orderByKey }
 }
 
 /**
@@ -270,7 +331,14 @@ export async function resolveGroupOrder(params: {
   }
 
   const actorOrder = kind === 'actor' ? await loadActorGroupOrder(params.organizationId) : undefined
-  return buildGroupOrderBy({ field, groupBy, context, timezone, actorOrder })
+  return buildGroupOrderBy({
+    field,
+    groupBy,
+    context,
+    timezone,
+    actorOrder,
+    organizationId: params.organizationId,
+  })
 }
 
 /**

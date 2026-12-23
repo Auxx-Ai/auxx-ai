@@ -30,7 +30,10 @@ export const CustomField = pgTable(
       .primaryKey()
       .notNull(),
     createdAt: timestamp({ precision: 3 }).defaultNow().notNull(),
-    updatedAt: timestamp({ precision: 3 }).notNull(),
+    updatedAt: timestamp({ precision: 3 })
+      .defaultNow()
+      .notNull()
+      .$onUpdate(() => new Date()),
     name: text().notNull(),
     type: contactFieldType().notNull(),
     description: text(),
@@ -159,10 +162,14 @@ export const CustomField = pgTable(
         table.entityDefinitionId.asc().nullsLast()
       )
       .where(sql`${table.appInstallationId} IS NOT NULL`),
-    index('CustomField_organizationId_idx').using('btree', table.organizationId.asc().nullsLast()),
     index('CustomField_entityDefinitionId_idx').using(
       'btree',
       table.entityDefinitionId.asc().nullsLast()
+    ),
+    index('CustomField_connectionId_idx').using('btree', table.connectionId.asc().nullsLast()),
+    index('CustomField_dataConnectorId_idx').using(
+      'btree',
+      table.dataConnectorId.asc().nullsLast()
     ),
     // Composite index for efficient sorting by sortOrder within org/entityDefinition scope
     index('CustomField_organizationId_entityDefinitionId_sortOrder_idx').using(

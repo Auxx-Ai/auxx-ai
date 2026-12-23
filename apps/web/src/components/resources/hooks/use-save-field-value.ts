@@ -493,7 +493,12 @@ export function useSaveFieldValue(options: UseSaveFieldValueOptions = {}) {
           store.setAiStateOptimistic(key, 'generating', { requestedAt })
           store.setValueOptimistic(key, null)
         } else {
-          const typedValue = fieldType ? formatToTypedInput(value, fieldType) : value
+          const fieldOptions =
+            (resolveStoreField(normalizedRecordId, fieldId)?.options as FieldOptions | undefined) ??
+            saveOpts?.fieldOptions
+          const typedValue = fieldType
+            ? formatToTypedInput(value, fieldType, { fieldOptions })
+            : value
           store.setValueOptimistic(key, typedValue)
         }
       }
@@ -575,7 +580,12 @@ export function useSaveFieldValue(options: UseSaveFieldValueOptions = {}) {
             store.setAiStateOptimistic(key, 'generating', { requestedAt })
             store.setValueOptimistic(key, null)
           } else {
-            const typedValue = fieldType ? formatToTypedInput(value, fieldType) : value
+            const fieldOptions =
+              (resolveStoreField(recordId, fieldId)?.options as FieldOptions | undefined) ??
+              saveOpts?.fieldOptions
+            const typedValue = fieldType
+              ? formatToTypedInput(value, fieldType, { fieldOptions })
+              : value
             store.setValueOptimistic(key, typedValue)
           }
         }
@@ -837,7 +847,6 @@ export function useSaveFieldValue(options: UseSaveFieldValueOptions = {}) {
 
       // Build keys, capture versions, and apply optimistic updates
       const keyVersions: Array<{ key: FieldValueKey; version: number }> = []
-      const typedValue = ai || !fieldType ? value : formatToTypedInput(value, fieldType)
 
       const requestedAt = ai ? new Date().toISOString() : undefined
       for (const recordId of normalizedRecordIds) {
@@ -850,6 +859,12 @@ export function useSaveFieldValue(options: UseSaveFieldValueOptions = {}) {
           store.setAiStateOptimistic(key, 'generating', { requestedAt })
           store.setValueOptimistic(key, null)
         } else {
+          const fieldOptions =
+            saveOpts?.fieldOptions ??
+            (resolveStoreField(recordId, fieldId)?.options as FieldOptions | undefined)
+          const typedValue = fieldType
+            ? formatToTypedInput(value, fieldType, { fieldOptions })
+            : value
           store.setValueOptimistic(key, typedValue)
         }
       }

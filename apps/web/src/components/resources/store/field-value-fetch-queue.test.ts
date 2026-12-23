@@ -178,7 +178,6 @@ describe('org reset / generation guard', () => {
     const state = useFieldValueStore.getState()
     expect(Object.keys(state.values)).toHaveLength(0)
     expect(Object.keys(state.fetchingKeys)).toHaveLength(0)
-    expect(Object.keys(state.loadingBatches)).toHaveLength(0)
   })
 })
 
@@ -290,12 +289,11 @@ describe('refetch (realtime catch-up)', () => {
     const inFlight = useFieldValueStore.getState()
     expect(inFlight.values[key]).toBe('stale')
     expect(inFlight.isKeyFetching(key)).toBe(false)
-    expect(inFlight.isKeyLoading(key)).toBe(false)
 
     release()
     await pending
     expect(useFieldValueStore.getState().values[key]).toBe('fresh')
-    expect(Object.keys(useFieldValueStore.getState().loadingBatches)).toHaveLength(0)
+    expect(Object.keys(useFieldValueStore.getState().fetchingKeys)).toHaveLength(0)
   })
 
   it('clears a cell the server no longer has a value for (the missed clear)', async () => {

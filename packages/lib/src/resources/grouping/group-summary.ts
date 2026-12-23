@@ -37,7 +37,8 @@ interface PlannedAggregate {
 function planAggregates(
   aggregates: GroupAggregatesInput,
   context: EntityQueryContext,
-  entityDefinitionId: string
+  entityDefinitionId: string,
+  organizationId: string
 ): Result<PlannedAggregate[], Error> {
   const planned: PlannedAggregate[] = []
   const idCol = sql`${schema.EntityInstance.id}`
@@ -62,7 +63,7 @@ function planAggregates(
       const fvAlias = `fv_${seq}`
       const a = sql.raw(`"${fvAlias}"`)
       // Single-valued by eligibility, so the join never fans rows out and COUNT(*) stays exact.
-      join = sql`LEFT JOIN "FieldValue" ${a} ON ${a}."entityId" = ${idCol} AND ${a}."fieldId" = ${field.id}`
+      join = sql`LEFT JOIN "FieldValue" ${a} ON ${a}."organizationId" = ${organizationId} AND ${a}."entityId" = ${idCol} AND ${a}."fieldId" = ${field.id}`
       plan = { kind: 'fv', alias: fvAlias }
     }
     seq++
@@ -127,12 +128,17 @@ export async function queryEntityGroupSummary(
     if (error instanceof AuxxError) return err(error)
     throw error
   }
-  const { whereClause, groupKeyExpr, groupOrderByKey, context, dropped } = parts
+  const { whereClause, groupKeyExpr, groupOrderByKey, groupJoins, context, dropped } = parts
   if (!groupKeyExpr || !groupOrderByKey) {
     return err(new UnprocessableEntityError('A group field is required'))
   }
 
-  const planned = planAggregates(params.aggregates ?? {}, context, entityDefinitionId)
+  const planned = planAggregates(
+    params.aggregates ?? {},
+    context,
+    entityDefinitionId,
+    organizationId
+  )
   if (planned.isErr()) return err(planned.error)
 
   const baseWhere = and(
@@ -148,7 +154,7 @@ export async function queryEntityGroupSummary(
     sql`COUNT(*)::int AS "count"`,
     ...planned.value.map((p) => sql`${p.expr} AS ${sql.raw(`"${p.alias}"`)}`),
   ]
-  const joins = planned.value.flatMap((p) => (p.join ? [p.join] : []))
+  const joins = [...(groupJoins ?? []), ...planned.value.flatMap((p) => (p.join ? [p.join] : []))]
 
   // Grouped in a subquery so the outer ORDER BY can rank by the computed key;
   // the cap then keeps the groups the list shows first.

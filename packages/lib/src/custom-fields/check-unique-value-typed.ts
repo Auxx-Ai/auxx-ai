@@ -2,9 +2,16 @@
 
 import { type Database, database, schema, type Transaction } from '@auxx/database'
 import type { TypedFieldValueInput } from '@auxx/types'
-import { and, eq, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, or, type SQL, sql } from 'drizzle-orm'
 import { UniqueValueConflictError } from '../errors'
 import { parseRecordId } from '../resources/resource-id'
+
+function formatConflictingValue(value: TypedFieldValueInput): string {
+  if (value.type === 'option') return value.optionId
+  if (value.type === 'relationship') return value.recordId
+  if ('value' in value) return String(value.value)
+  return JSON.stringify(value)
+}
 
 /**
  * Input for checking if a value is unique for a field.
@@ -47,100 +54,187 @@ export async function checkUniqueValueTyped(
     return true
   }
 
-  // Multi-value fields: every element must individually pass. This is the
-  // panel/bulk-edit door's ONLY uniqueness gate for arrays — returning true
-  // here would let a claimed email in via `fieldValue.set`.
-  if (Array.isArray(value)) {
-    for (const element of value) {
-      await checkUniqueValueTyped({ ...input, value: element }, db)
+  // Multi-value fields: batch elements per typed column into a single `inArray`
+  // query instead of N sequential queries. This is the panel/bulk-edit door's
+  // ONLY uniqueness gate for arrays — returning true here would let a claimed
+  // email in via `fieldValue.set`.
+  const elements = Array.isArray(value) ? value : [value]
+  if (elements.length === 0) {
+    return true
+  }
+
+  const byType = new Map<TypedFieldValueInput['type'], TypedFieldValueInput[]>()
+  for (const element of elements) {
+    const group = byType.get(element.type) ?? []
+    group.push(element)
+    byType.set(element.type, group)
+  }
+
+  for (const [type, group] of byType) {
+    let valueCondition: SQL | undefined
+    let matchedColumn:
+      | typeof schema.FieldValue.valueText
+      | typeof schema.FieldValue.valueNumber
+      | typeof schema.FieldValue.valueBoolean
+      | typeof schema.FieldValue.valueDate
+      | typeof schema.FieldValue.optionId
+      | typeof schema.FieldValue.relatedEntityId
+      | typeof schema.FieldValue.valueJson
+      | undefined
+    let recordIdByInstanceId: Map<string, string> | undefined
+
+    switch (type) {
+      case 'text': {
+        const vals = [
+          ...new Set(
+            group.map((v) => (v as Extract<TypedFieldValueInput, { type: 'text' }>).value)
+          ),
+        ]
+        valueCondition =
+          vals.length === 1
+            ? eq(schema.FieldValue.valueText, vals[0]!)
+            : inArray(schema.FieldValue.valueText, vals)
+        matchedColumn = schema.FieldValue.valueText
+        break
+      }
+      case 'number': {
+        const vals = [
+          ...new Set(
+            group.map((v) => (v as Extract<TypedFieldValueInput, { type: 'number' }>).value)
+          ),
+        ]
+        valueCondition =
+          vals.length === 1
+            ? eq(schema.FieldValue.valueNumber, vals[0]!)
+            : inArray(schema.FieldValue.valueNumber, vals)
+        matchedColumn = schema.FieldValue.valueNumber
+        break
+      }
+      case 'boolean': {
+        const vals = [
+          ...new Set(
+            group.map((v) => (v as Extract<TypedFieldValueInput, { type: 'boolean' }>).value)
+          ),
+        ]
+        valueCondition =
+          vals.length === 1
+            ? eq(schema.FieldValue.valueBoolean, vals[0]!)
+            : inArray(schema.FieldValue.valueBoolean, vals)
+        matchedColumn = schema.FieldValue.valueBoolean
+        break
+      }
+      case 'date': {
+        const vals = [
+          ...new Set(
+            group.map((v) => {
+              const raw = (v as Extract<TypedFieldValueInput, { type: 'date' }>).value
+              return typeof raw === 'string' ? raw : raw.toISOString()
+            })
+          ),
+        ]
+        valueCondition =
+          vals.length === 1
+            ? eq(schema.FieldValue.valueDate, vals[0]!)
+            : inArray(schema.FieldValue.valueDate, vals)
+        matchedColumn = schema.FieldValue.valueDate
+        break
+      }
+      case 'option': {
+        const vals = [
+          ...new Set(
+            group.map((v) => (v as Extract<TypedFieldValueInput, { type: 'option' }>).optionId)
+          ),
+        ]
+        valueCondition =
+          vals.length === 1
+            ? eq(schema.FieldValue.optionId, vals[0]!)
+            : inArray(schema.FieldValue.optionId, vals)
+        matchedColumn = schema.FieldValue.optionId
+        break
+      }
+      case 'relationship': {
+        // The input carries a RecordId (`entityDefinitionId:entityInstanceId`); the
+        // column stores the bare instance id. Mirrors `typedColumnMatch`, which is
+        // the canonical (column, value) mapping for the write path.
+        recordIdByInstanceId = new Map()
+        for (const v of group) {
+          const recordId = (v as Extract<TypedFieldValueInput, { type: 'relationship' }>).recordId
+          recordIdByInstanceId.set(parseRecordId(recordId).entityInstanceId, recordId)
+        }
+        const vals = [...recordIdByInstanceId.keys()]
+        valueCondition =
+          vals.length === 1
+            ? eq(schema.FieldValue.relatedEntityId, vals[0]!)
+            : inArray(schema.FieldValue.relatedEntityId, vals)
+        matchedColumn = schema.FieldValue.relatedEntityId
+        break
+      }
+      case 'json': {
+        // JSON fields are not typically unique, but support it anyway.
+        // `valueJson` is an envelope — compare `->'v'` (the value), and compare it
+        // as jsonb rather than ::text so key order does not decide equality.
+        const jsonChecks = group.map((v) => {
+          const raw = (v as Extract<TypedFieldValueInput, { type: 'json' }>).value
+          return sql`${schema.FieldValue.valueJson}->'v' = ${JSON.stringify(raw)}::jsonb`
+        })
+        valueCondition = jsonChecks.length === 1 ? jsonChecks[0] : or(...jsonChecks)
+        matchedColumn = schema.FieldValue.valueJson
+        break
+      }
     }
-    return true
-  }
 
-  // Build the value condition based on type
-  let valueCondition: ReturnType<typeof sql> | undefined
+    if (!valueCondition) {
+      continue
+    }
 
-  switch (value.type) {
-    case 'text':
-      valueCondition = eq(schema.FieldValue.valueText, value.value)
-      break
-    case 'number':
-      valueCondition = eq(schema.FieldValue.valueNumber, value.value)
-      break
-    case 'boolean':
-      valueCondition = eq(schema.FieldValue.valueBoolean, value.value)
-      break
-    case 'date':
-      valueCondition = eq(
-        schema.FieldValue.valueDate,
-        typeof value.value === 'string' ? value.value : value.value.toISOString()
+    // Query for existing values with the same value. The EntityInstance join
+    // excludes archived records from the check. No CustomField join: fieldId
+    // is the CustomField PK, so any extra modelType/entityDefinitionId
+    // predicate can only wrongly EXCLUDE the conflicting row (fail open).
+    const query = db
+      .select({
+        entityId: schema.FieldValue.entityId,
+        displayName: schema.EntityInstance.displayName,
+        ...(matchedColumn ? { matchedValue: matchedColumn } : {}),
+      })
+      .from(schema.FieldValue)
+      .innerJoin(schema.EntityInstance, eq(schema.EntityInstance.id, schema.FieldValue.entityId))
+      .where(
+        and(
+          eq(schema.FieldValue.fieldId, fieldId),
+          eq(schema.FieldValue.organizationId, organizationId),
+          isNull(schema.EntityInstance.archivedAt),
+          excludeEntityId ? ne(schema.FieldValue.entityId, excludeEntityId) : undefined,
+          valueCondition
+        )
       )
-      break
-    case 'option':
-      valueCondition = eq(schema.FieldValue.optionId, value.optionId)
-      break
-    case 'relationship':
-      // The input carries a RecordId (`entityDefinitionId:entityInstanceId`); the
-      // column stores the bare instance id. Mirrors `typedColumnMatch`, which is
-      // the canonical (column, value) mapping for the write path.
-      valueCondition = eq(
-        schema.FieldValue.relatedEntityId,
-        parseRecordId(value.recordId).entityInstanceId
-      )
-      break
-    case 'json':
-      // JSON fields are not typically unique, but support it anyway.
-      // `valueJson` is an envelope — compare `->'v'` (the value), and compare it
-      // as jsonb rather than ::text so key order does not decide equality.
-      valueCondition = sql`${schema.FieldValue.valueJson}->'v' = ${JSON.stringify(value.value)}::jsonb`
-      break
-  }
+      .limit(1)
 
-  if (!valueCondition) {
-    return true
-  }
+    const result = await query
 
-  // Query for existing values with the same value. The EntityInstance join
-  // excludes archived records from the check. No CustomField join: fieldId
-  // is the CustomField PK, so any extra modelType/entityDefinitionId
-  // predicate can only wrongly EXCLUDE the conflicting row (fail open).
-  const query = db
-    .select({
-      entityId: schema.FieldValue.entityId,
-      displayName: schema.EntityInstance.displayName,
-    })
-    .from(schema.FieldValue)
-    .innerJoin(schema.EntityInstance, eq(schema.EntityInstance.id, schema.FieldValue.entityId))
-    .where(
-      and(
-        eq(schema.FieldValue.fieldId, fieldId),
-        eq(schema.FieldValue.organizationId, organizationId),
-        isNull(schema.EntityInstance.archivedAt),
-        excludeEntityId ? ne(schema.FieldValue.entityId, excludeEntityId) : undefined,
-        valueCondition
-      )
-    )
-    .limit(1)
-
-  const result = await query
-
-  const existing = result[0]
-  if (existing) {
-    const conflictingValue =
-      value.type === 'option'
-        ? value.optionId
-        : value.type === 'relationship'
-          ? value.recordId
-          : 'value' in value
-            ? String(value.value)
-            : JSON.stringify(value)
-    const owner = existing.displayName ? ` on "${existing.displayName}"` : ''
-    throw new UniqueValueConflictError({
-      message: `Value already exists${owner}: ${conflictingValue}`,
-      conflictingValue,
-      fieldId,
-      existingEntityId: existing.entityId,
-    })
+    const existing = result[0]
+    if (existing) {
+      let conflictingValue: string
+      if (existing.matchedValue != null) {
+        if (type === 'relationship' && recordIdByInstanceId) {
+          conflictingValue =
+            recordIdByInstanceId.get(String(existing.matchedValue)) ?? String(existing.matchedValue)
+        } else if (type === 'json') {
+          conflictingValue = JSON.stringify(existing.matchedValue)
+        } else {
+          conflictingValue = String(existing.matchedValue)
+        }
+      } else {
+        conflictingValue = formatConflictingValue(group[0]!)
+      }
+      const owner = existing.displayName ? ` on "${existing.displayName}"` : ''
+      throw new UniqueValueConflictError({
+        message: `Value already exists${owner}: ${conflictingValue}`,
+        conflictingValue,
+        fieldId,
+        existingEntityId: existing.entityId,
+      })
+    }
   }
 
   return true
