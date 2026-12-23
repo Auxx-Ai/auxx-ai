@@ -5,7 +5,7 @@
 import type { FieldOptions } from '@auxx/lib/field-values/client'
 import { memo } from 'react'
 import { useOrgCurrency } from '~/hooks/use-org-currency'
-import { useTableConfig } from '../context/table-config-context'
+import { useTableId } from '../context/table-id-context'
 import { useColumnFormatting } from '../stores/store-selectors'
 import type { ColumnFormatting } from '../types'
 import { renderCellValue } from '../utils/cell-renderers'
@@ -82,7 +82,7 @@ export const FormattedCell = memo(function FormattedCell({
 
   if (!formatting && columnId) {
     try {
-      const { tableId } = useTableConfig()
+      const tableId = useTableId()
       const columnFormatting = useColumnFormatting(tableId)
 
       if (columnFormatting?.[columnId]) {

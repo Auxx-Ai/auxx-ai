@@ -42,6 +42,7 @@ import type {
   FieldReference,
   StoredFieldValue,
 } from '~/components/resources/store/field-value-store'
+import { buildHydrateFieldRefs } from '~/components/resources/utils/build-hydrate-field-refs'
 import { errorStatus } from '~/trpc/query-client'
 import { CreatedNotInViewNotice } from './components/created-not-in-view-notice'
 import { CustomFieldCell } from './components/custom-field-cell'
@@ -335,6 +336,32 @@ export function DynamicResourceView<TRow extends RecordMeta = RecordMeta>({
   // store hydrates. Without this gate every mount fires a double `listFiltered`.
   const isConfigReady = storeColumnVisibility !== undefined
 
+  const columnIds = useMemo(() => {
+    if (!entityDefinitionId) return []
+    const directFieldIds = customFields.map((f) =>
+      toResourceFieldId(entityDefinitionId, toFieldId(f.id))
+    )
+    const pathColumnIds = storeColumnVisibility
+      ? Object.keys(storeColumnVisibility).filter((key) => key.includes('::'))
+      : []
+    return [...directFieldIds, ...pathColumnIds]
+  }, [customFields, storeColumnVisibility, entityDefinitionId])
+
+  const primaryField = useMemo(() => {
+    const activeFields = customFields.filter((f) => f.active !== false)
+    const primaryFieldId = resource?.display.primaryDisplayField?.id
+    return primaryFieldId ? activeFields.find((f) => f.id === primaryFieldId) : activeFields.at(0)
+  }, [customFields, resource?.display.primaryDisplayField?.id])
+
+  const hydrateFieldRefs = useMemo(() => {
+    if (!entityDefinitionId || !storeColumnVisibility) return undefined
+    return buildHydrateFieldRefs(
+      columnIds,
+      storeColumnVisibility,
+      primaryField && toResourceFieldId(entityDefinitionId, toFieldId(primaryField.id))
+    )
+  }, [entityDefinitionId, storeColumnVisibility, columnIds, primaryField])
+
   const {
     records,
     recordIds: listIds,
@@ -359,6 +386,7 @@ export function DynamicResourceView<TRow extends RecordMeta = RecordMeta>({
     groupBy: activeGroupBy,
     timezone: activeGroupBy ? timezone : undefined,
     excludeGroupKeys: activeGroupBy ? collapsedKeys : undefined,
+    hydrateFieldRefs,
   })
 
   const groupSummary = useGroupSummary({
@@ -473,17 +501,6 @@ export function DynamicResourceView<TRow extends RecordMeta = RecordMeta>({
     [records, entityDefinitionId]
   )
 
-  const columnIds = useMemo(() => {
-    if (!entityDefinitionId) return []
-    const directFieldIds = customFields.map((f) =>
-      toResourceFieldId(entityDefinitionId, toFieldId(f.id))
-    )
-    const pathColumnIds = storeColumnVisibility
-      ? Object.keys(storeColumnVisibility).filter((key) => key.includes('::'))
-      : []
-    return [...directFieldIds, ...pathColumnIds]
-  }, [customFields, storeColumnVisibility, entityDefinitionId])
-
   const { getValue } = useFieldValueSyncer({
     recordIds,
     columnVisibility: storeColumnVisibility ?? {},
@@ -551,12 +568,6 @@ export function DynamicResourceView<TRow extends RecordMeta = RecordMeta>({
 
   const columns: ExtendedColumnDef<TRow>[] = useMemo(() => {
     if (!entityDefinitionId) return []
-    const sortedFields = customFields.filter((f) => f.active !== false)
-    const primaryFieldId = resource?.display.primaryDisplayField?.id
-    const primaryField = primaryFieldId
-      ? sortedFields.find((f) => f.id === primaryFieldId)
-      : sortedFields[0]
-
     const primaryColumn: ExtendedColumnDef<TRow> | null = primaryField
       ? {
           id: toResourceFieldId(entityDefinitionId, toFieldId(primaryField.id)),
@@ -574,12 +585,12 @@ export function DynamicResourceView<TRow extends RecordMeta = RecordMeta>({
         }
       : null
 
-    const otherColumns = sortedFields
-      .filter((f) => f.id !== primaryField?.id)
+    const otherColumns = customFields
+      .filter((f) => f.active !== false && f.id !== primaryField?.id)
       .map(createEntityFieldColumn)
 
     return primaryColumn ? [primaryColumn, ...otherColumns] : otherColumns
-  }, [customFields, resource, createEntityFieldColumn, entityDefinitionId])
+  }, [customFields, primaryField, createEntityFieldColumn, entityDefinitionId])
 
   // Persist per-user personalization (column widths/order/pinning + sparse
   // visibility delta) of the default (unnamed) table. No-ops for named views.

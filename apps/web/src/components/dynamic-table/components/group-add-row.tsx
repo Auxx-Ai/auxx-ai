@@ -3,7 +3,7 @@
 
 import { Button } from '@auxx/ui/components/button'
 import type { Table } from '@tanstack/react-table'
-import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual'
+import type { VirtualItem } from '@tanstack/react-virtual'
 import { Plus } from 'lucide-react'
 import { useViewMetadata } from '../context/view-metadata-context'
 import type { GroupingProps } from '../types'
@@ -15,7 +15,6 @@ interface GroupAddRowProps<TData> {
   groupKey: string | null
   grouping: GroupingProps
   virtualRow: VirtualItem
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>
 }
 
 /** "+ New {entity}" closing an expanded group; prefills the group field. */
@@ -24,7 +23,6 @@ export function GroupAddRow<TData>({
   groupKey,
   grouping,
   virtualRow,
-  rowVirtualizer,
 }: GroupAddRowProps<TData>) {
   const { onAddNew, entityLabel } = useViewMetadata<TData>()
   if (!onAddNew) return null
@@ -33,9 +31,8 @@ export function GroupAddRow<TData>({
     <GroupRowFrame
       table={table}
       virtualRow={virtualRow}
-      rowVirtualizer={rowVirtualizer}
       height={ADD_ROW_HEIGHT}
-      cellClassName='bg-primary-50/80 dark:bg-background'
+      cellClassName='bg-primary-50 dark:bg-background'
       renderCell={(_column, isPrimary) =>
         isPrimary ? (
           <Button

@@ -18,7 +18,7 @@ import {
   NotFoundError,
   UnprocessableEntityError,
 } from '@auxx/lib/errors'
-import { getDescendantIds } from '@auxx/lib/field-values'
+import { FieldValueService, getDescendantIds } from '@auxx/lib/field-values'
 import { getRecordIdentityViews, resolveExternalLink } from '@auxx/lib/identity'
 import {
   type CapabilitySet,
@@ -33,7 +33,13 @@ import {
   UnifiedCrudHandler,
 } from '@auxx/lib/resources'
 import { assertRecordRoom } from '@auxx/lib/usage'
-import { type FieldId, parseResourceFieldId, resourceFieldIdSchema } from '@auxx/types/field'
+import { createScopedLogger } from '@auxx/logger'
+import {
+  type FieldId,
+  type FieldReference,
+  parseResourceFieldId,
+  resourceFieldIdSchema,
+} from '@auxx/types/field'
 import {
   ENTITY_DEFINITION_TYPES,
   parseRecordId,
@@ -43,6 +49,7 @@ import {
 } from '@auxx/types/resource'
 import { TRPCError } from '@trpc/server'
 import { z } from 'zod'
+import { fieldReferenceSchema } from '~/server/lib/field-reference-schema'
 import {
   assertNotInstanceAccessDefForRead,
   assertNotInstanceAccessDefForSearch,
@@ -51,6 +58,8 @@ import {
   SEARCH_EXEMPT_KEYS,
 } from '~/server/lib/instance-access-def-guard'
 import { capabilityProcedure, createTRPCRouter, isAuxxError, protectedProcedure } from '../trpc'
+
+const logger = createScopedLogger('record-router')
 
 /** Extract socket ID from tRPC context headers for realtime self-event exclusion. */
 function getSocketId(ctx: { headers: Headers }): string | undefined {
@@ -208,6 +217,48 @@ async function filterHydratableRecordIds(
   }
 
   return kept
+}
+
+/** `record.getByIds`' cap, which also bounds the page `listFiltered` will hydrate. */
+const HYDRATION_MAX = 100
+
+interface ListHydration {
+  records?: Awaited<ReturnType<UnifiedCrudHandler['getByIds']>>
+  fieldValues?: Awaited<ReturnType<FieldValueService['batchGetValues']>>['values']
+}
+
+/** `getByIds` + `fieldValue.batchGet` for one list page; `{}` sends the client to those endpoints. */
+async function hydrateListPage(
+  ctx: {
+    db: ConstructorParameters<typeof FieldValueService>[2]
+    headers: Headers
+    capabilities: CapabilitySet
+    session: { organizationId: string; user: { id: string } }
+  },
+  handler: UnifiedCrudHandler,
+  page: { entityDefinitionId: string; ids: string[]; fieldReferences: FieldReference[] }
+): Promise<ListHydration> {
+  if (page.ids.length === 0 || page.ids.length > HYDRATION_MAX) return {}
+  const { organizationId, user } = ctx.session
+
+  try {
+    const recordIds = page.ids.map((id) => toRecordId(page.entityDefinitionId, id))
+    const service = new FieldValueService(organizationId, user.id, ctx.db, getSocketId(ctx), {
+      capabilities: ctx.capabilities,
+    })
+    const [records, { values }] = await Promise.all([
+      filterHydratableRecordIds(organizationId, recordIds).then((ids) => handler.getByIds(ids)),
+      service.batchGetValues({ recordIds, fieldReferences: page.fieldReferences }),
+    ])
+    return { records, fieldValues: values }
+  } catch (error: unknown) {
+    logger.warn('List hydration failed, returning ids only', {
+      organizationId,
+      entityDefinitionId: page.entityDefinitionId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return {}
+  }
 }
 
 /** The def part of each RecordId, for {@link assertNotInstanceAccessDef}. */
@@ -578,7 +629,7 @@ export const recordRouter = createTRPCRouter({
   getByIds: capabilityProcedure
     .input(
       z.object({
-        items: z.array(recordIdSchema).max(100),
+        items: z.array(recordIdSchema).max(HYDRATION_MAX),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -802,6 +853,8 @@ export const recordRouter = createTRPCRouter({
         timezone: z.string().max(64).optional(),
         /** Collapsed group keys, left out of the page and `total`. `'__empty__'` = no value. */
         excludeGroupKeys: z.array(z.string().max(256)).max(500).optional(),
+        /** Also return the page's `records` and `fieldValues`; both absent means fetch them separately. */
+        hydrate: z.object({ fieldReferences: z.array(fieldReferenceSchema).max(50) }).optional(),
       })
     )
     .query(async ({ ctx, input }) => {
@@ -812,7 +865,7 @@ export const recordRouter = createTRPCRouter({
         capabilities: ctx.capabilities,
         requestPath: true,
       })
-      return handler.listFiltered({
+      const list = await handler.listFiltered({
         entityDefinitionId: input.entityDefinitionId,
         filters: input.filters,
         search: input.search,
@@ -824,6 +877,15 @@ export const recordRouter = createTRPCRouter({
         timezone: input.timezone,
         excludeGroupKeys: input.excludeGroupKeys,
       })
+
+      const hydration = input.hydrate
+        ? await hydrateListPage(ctx, handler, {
+            entityDefinitionId: input.entityDefinitionId,
+            ids: list.ids,
+            fieldReferences: input.hydrate.fieldReferences as FieldReference[],
+          })
+        : undefined
+      return { ...list, ...hydration }
     }),
 
   /**

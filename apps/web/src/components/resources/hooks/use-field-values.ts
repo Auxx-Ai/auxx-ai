@@ -13,11 +13,13 @@ import { useShallow } from 'zustand/react/shallow'
 import { fieldValueFetchQueue } from '../store/field-value-fetch-queue'
 import {
   type AiCellState,
+  buildFieldValueKey,
   type CustomFieldValueState,
   type StoredFieldValue,
   useFieldValueStore,
 } from '../store/field-value-store'
 import { buildCanonicalFieldValueKey } from '../utils/canonicalize-field-ref'
+import { resolveSourceRefs } from '../utils/computed-source-refs'
 import { usePrefixEpoch } from '../utils/normalize-record-id'
 
 /**
@@ -197,6 +199,8 @@ export interface FieldCellState {
   aiState: AiCellState | undefined
   /** Contributing data-connector sync state when the cell is bound to a connector. */
   sync: CellSyncInfo | undefined
+  /** The fetch gave up and there is no value to show; re-queue to try again. */
+  isFailed: boolean
 }
 
 const EMPTY_CELL_STATE: FieldCellState = {
@@ -204,6 +208,23 @@ const EMPTY_CELL_STATE: FieldCellState = {
   isLoading: false,
   aiState: undefined,
   sync: undefined,
+  isFailed: false,
+}
+
+/** The failed key behind an empty cell: its own, or a source's when the field is computed. */
+function findFailedKey(
+  s: CustomFieldValueState,
+  key: FieldValueKey,
+  recordId: RecordId,
+  fieldRef: FieldReference
+): FieldValueKey | undefined {
+  if (s.values[key] !== undefined) return undefined
+  if (key in s.failedKeys) return key
+  // Runs per cell per store update, so skip the source lookup while nothing has failed.
+  if (Object.keys(s.failedKeys).length === 0) return undefined
+  return resolveSourceRefs(fieldRef)
+    .map((source) => buildFieldValueKey(recordId, source))
+    .find((sourceKey) => sourceKey in s.failedKeys)
 }
 
 /**
@@ -222,12 +243,16 @@ export function useFieldCellState(
 
   const state = useFieldValueStore(
     useShallow((s: CustomFieldValueState): FieldCellState => {
-      if (!key) return EMPTY_CELL_STATE
+      if (!key || !canonicalRef) return EMPTY_CELL_STATE
+      const failedKey = findFailedKey(s, key, recordId, canonicalRef)
+      const isLoading =
+        key in s.fetchingKeys || (failedKey !== undefined && failedKey in s.fetchingKeys)
       return {
         value: s.values[key],
-        isLoading: key in s.fetchingKeys,
+        isLoading,
         aiState: s.aiStates[key],
         sync: s.managedStates[key],
+        isFailed: failedKey !== undefined && !isLoading,
       }
     })
   )

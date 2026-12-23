@@ -4,7 +4,7 @@
 
 import { cn } from '@auxx/ui/lib/utils'
 import type { Row } from '@tanstack/react-table'
-import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual'
+import type { VirtualItem } from '@tanstack/react-virtual'
 import { memo, useCallback } from 'react'
 import { ROW_HEIGHT } from '../utils/constants'
 import { SelectableTableCell } from './selectable-table-cell'
@@ -12,12 +12,13 @@ import { VirtualTableCell } from './virtual-table-cell'
 
 const CELL_DEFAULT =
   'group/tablecell h-full bg-primary-50/80 dark:bg-background group-hover/tablerow:bg-primary-100/80 group-hover/tablerow:dark:bg-primary-100/80 text-primary-600'
-const CELL_PINNED = `${CELL_DEFAULT} sm:backdrop-blur-sm`
+// Opaque, so scrolled cells never show through: a backdrop blur here is one GPU layer per row.
+const CELL_PINNED =
+  'group/tablecell h-full bg-primary-50 dark:bg-background group-hover/tablerow:bg-primary-100 group-hover/tablerow:dark:bg-primary-100 text-primary-600'
 
 interface VirtualTableRowProps<TData> {
   row: Row<TData>
   virtualRow: VirtualItem
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>
   onRowClick?: (row: TData, event: React.MouseEvent, rowId: string) => void
   rowClassName?: (row: TData) => string | undefined
   isLastClicked?: boolean
@@ -43,7 +44,6 @@ interface VirtualTableRowProps<TData> {
 function VirtualTableRowInner<TData>({
   row,
   virtualRow,
-  rowVirtualizer,
   onRowClick,
   rowClassName,
   isLastClicked = false,
@@ -88,20 +88,6 @@ function VirtualTableRowInner<TData>({
     [row.id, row.original, getIsBulkMode, enableCheckbox, toggleRowSelection, onRowClick]
   )
 
-  const mergedRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      rowVirtualizer.measureElement(node)
-      if (ref) {
-        if (typeof ref === 'function') {
-          ref(node)
-        } else {
-          ;(ref as React.MutableRefObject<HTMLDivElement | null>).current = node
-        }
-      }
-    },
-    [rowVirtualizer, ref]
-  )
-
   if (!style) {
     style = {
       top: `${virtualRow.start}px`,
@@ -121,7 +107,7 @@ function VirtualTableRowInner<TData>({
   const pinnedCellClassName = CELL_PINNED
 
   return (
-    <div ref={mergedRef} data-index={virtualRow.index} className='absolute w-full' style={style}>
+    <div ref={ref} data-index={virtualRow.index} className='absolute w-full' style={style}>
       <div
         data-state={isSelected ? 'selected' : undefined}
         data-last-clicked={isLastClicked || undefined}

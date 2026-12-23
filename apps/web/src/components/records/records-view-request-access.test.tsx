@@ -211,7 +211,7 @@ vi.mock('~/components/favorites/ui/favorite-toggle-menu-item', () => ({
 vi.mock('~/components/fields/connector-source-badge', () => ({ ConnectorSourceBadge: () => null }))
 vi.mock('~/components/resources/ui/record-icon', () => ({ RecordIcon: () => null }))
 vi.mock('~/components/resources/hooks/use-field-values', () => ({
-  useFieldValue: (_recordId: string, fieldId: string) => ({
+  useFieldCellState: (_recordId: string, fieldId: string) => ({
     value: fieldId ? 'ACME' : undefined,
     isLoading: false,
   }),

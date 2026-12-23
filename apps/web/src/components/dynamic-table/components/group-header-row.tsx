@@ -19,7 +19,7 @@ import { Button } from '@auxx/ui/components/button'
 import { Checkbox } from '@auxx/ui/components/checkbox'
 import { cn } from '@auxx/ui/lib/utils'
 import type { Column, Table } from '@tanstack/react-table'
-import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual'
+import type { VirtualItem } from '@tanstack/react-virtual'
 import { ChevronRight } from 'lucide-react'
 import { useCallback } from 'react'
 import { useField } from '~/components/resources/hooks/use-field'
@@ -56,7 +56,6 @@ export function getGroupPrimaryColumnId<TData>(columns: Column<TData, unknown>[]
 interface GroupRowFrameProps<TData> {
   table: Table<TData>
   virtualRow: VirtualItem
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>
   height: number
   className?: string
   /** Cell background; pinned cells need an opaque one to cover scrolled content. */
@@ -68,7 +67,6 @@ interface GroupRowFrameProps<TData> {
 export function GroupRowFrame<TData>({
   table,
   virtualRow,
-  rowVirtualizer,
   height,
   className,
   cellClassName,
@@ -83,18 +81,13 @@ export function GroupRowFrame<TData>({
     <div
       key={column.id}
       data-col={sanitizeColumnId(column.id)}
-      className={cn(
-        GROUP_CELL,
-        cellClassName,
-        column.getIsPinned() === 'left' && 'sm:backdrop-blur-sm'
-      )}>
+      className={cn(GROUP_CELL, cellClassName)}>
       {renderCell(column, column.id === primaryId)}
     </div>
   )
 
   return (
     <div
-      ref={rowVirtualizer.measureElement}
       data-index={virtualRow.index}
       className='absolute w-full'
       style={{ top: virtualRow.start, left: 0, right: 0, height }}>
@@ -299,7 +292,6 @@ interface GroupHeaderRowProps<TData> {
   lastRowIndex: number
   grouping: GroupingProps
   virtualRow: VirtualItem
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>
 }
 
 /** Header row above each group: collapse toggle, label, count and per-column aggregates. */
@@ -310,7 +302,6 @@ export function GroupHeaderRow<TData>({
   lastRowIndex,
   grouping,
   virtualRow,
-  rowVirtualizer,
 }: GroupHeaderRowProps<TData>) {
   const { tableId, enableCheckbox } = useTableConfig<TData>()
   const columnFormatting = useColumnFormatting(tableId)
@@ -329,7 +320,6 @@ export function GroupHeaderRow<TData>({
     <GroupRowFrame
       table={table}
       virtualRow={virtualRow}
-      rowVirtualizer={rowVirtualizer}
       height={GROUP_HEADER_HEIGHT}
       className='group/groupheader'
       cellClassName={HEADER_CELL_BG}

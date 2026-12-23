@@ -15,6 +15,7 @@ import { useField } from '~/components/resources/hooks/use-field'
 import { useFieldCellState } from '~/components/resources/hooks/use-field-values'
 import { decodeColumnId } from '../utils/column-id'
 import { ExpandableCell } from './expandable-cell'
+import { FailedCell } from './failed-cell'
 import { FormattedCell } from './formatted-cell'
 
 interface CustomFieldCellProps {
@@ -50,7 +51,7 @@ export const CustomFieldCell = memo(function CustomFieldCell({
   // Combined cell state: value, loading, AI, and managed markers through ONE
   // canonical key + ONE store subscription (hardening plan Part 6).
   // autoFetch ensures isLoading=true on first render (queues synchronously)
-  const { value, isLoading, sync } = useFieldCellState(recordId, fieldRef, {
+  const { value, isLoading, sync, isFailed } = useFieldCellState(recordId, fieldRef, {
     autoFetch: true,
   })
 
@@ -76,6 +77,8 @@ export const CustomFieldCell = memo(function CustomFieldCell({
       </ExpandableCell>
     )
   }
+
+  if (isFailed) return <FailedCell recordId={recordId} fieldRef={fieldRef} />
 
   const cell = (
     <FormattedCell

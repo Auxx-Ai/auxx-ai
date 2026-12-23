@@ -54,6 +54,24 @@ export interface AiCellState {
   metadata?: AiValueMetadata
 }
 
+export interface FieldValueEntry {
+  key: FieldValueKey
+  value: StoredFieldValue
+}
+
+/** Everything one fetch response changes; see `applyFetched`. */
+export interface FetchedBatch {
+  values: FieldValueEntry[]
+  /** Only cells that carry a marker; a silent cell keeps the one it has. */
+  aiStates?: Array<{ key: FieldValueKey; state: AiCellState }>
+  /** Authoritative per answered key: `null` clears the marker. */
+  managedStates?: ReadonlyMap<FieldValueKey, CellSyncInfo | null>
+  /** Keys whose fetch gave up; ignored for keys that hold a value. */
+  failedKeys?: FieldValueKey[]
+  /** Loading batch to close in the same update. */
+  finishedBatchId?: string
+}
+
 interface PendingAiState {
   state: AiCellState | undefined
   original: AiCellState | undefined
@@ -97,12 +115,18 @@ interface CustomFieldValueState {
   /** Keys currently being fetched (queued or in-flight) - for immediate loading state */
   fetchingKeys: Record<FieldValueKey, true>
 
+  /** Keys whose last fetch gave up without an answer; cleared by a value or invalidation. */
+  failedKeys: Record<FieldValueKey, true>
+
   // ─────────────────────────────────────────────────────────────────
   // SETTERS
   // ─────────────────────────────────────────────────────────────────
 
   /** Set multiple values (batch update from API) */
-  setValues: (entries: Array<{ key: FieldValueKey; value: StoredFieldValue }>) => void
+  setValues: (entries: FieldValueEntry[]) => void
+
+  /** Merge a fetch response (values, markers, failures) in one store update. */
+  applyFetched: (batch: FetchedBatch) => void
 
   /** Set a single value (optimistic update on save) */
   setValue: (key: FieldValueKey, value: StoredFieldValue) => void
@@ -274,6 +298,77 @@ export function fieldValueKeyMatchesField(key: FieldValueKey, fieldRef: FieldRef
 }
 
 // ─────────────────────────────────────────────────────────────────
+// MERGE HELPERS (all return the input map when nothing changes)
+// ─────────────────────────────────────────────────────────────────
+
+function omitKeys<T>(
+  map: Record<FieldValueKey, T>,
+  keys: Iterable<FieldValueKey>
+): Record<FieldValueKey, T> {
+  let next = map
+  for (const key of keys) {
+    if (!(key in next)) continue
+    if (next === map) next = { ...map }
+    delete next[key]
+  }
+  return next
+}
+
+function sameManagedInfo(a: CellSyncInfo | undefined, b: CellSyncInfo): boolean {
+  return (
+    a !== undefined &&
+    a.connectorId === b.connectorId &&
+    a.state === b.state &&
+    a.willOverwrite === b.willOverwrite &&
+    a.removedUpstreamAt === b.removedUpstreamAt
+  )
+}
+
+function mergeManagedStates(
+  current: Record<FieldValueKey, CellSyncInfo>,
+  incoming: FetchedBatch['managedStates']
+): Record<FieldValueKey, CellSyncInfo> {
+  let next = current
+  for (const [key, info] of incoming ?? []) {
+    if (info === null ? !(key in next) : sameManagedInfo(next[key], info)) continue
+    if (next === current) next = { ...current }
+    if (info === null) delete next[key]
+    else next[key] = info
+  }
+  return next
+}
+
+function mergeAiStates(
+  state: Pick<CustomFieldValueState, 'aiStates' | 'pendingAiStates'>,
+  incoming: FetchedBatch['aiStates']
+): Record<FieldValueKey, AiCellState> {
+  const current = state.aiStates
+  let next = current
+  for (const { key, state: aiState } of incoming ?? []) {
+    // An in-flight generation owns the marker until it confirms or rolls back.
+    if (key in state.pendingAiStates) continue
+    const existing = next[key]
+    if (existing && JSON.stringify(existing) === JSON.stringify(aiState)) continue
+    if (next === current) next = { ...current }
+    next[key] = aiState
+  }
+  return next
+}
+
+/** Drop every cached trace of the matching cells, including markers and failures. */
+function dropCells(state: CustomFieldValueState, matches: (key: FieldValueKey) => boolean) {
+  const keys = (Object.keys(state.values) as FieldValueKey[]).filter(matches)
+  const failed = (Object.keys(state.failedKeys) as FieldValueKey[]).filter(matches)
+  return {
+    values: omitKeys(state.values, keys),
+    updatedAt: omitKeys(state.updatedAt, keys),
+    aiStates: omitKeys(state.aiStates, keys),
+    managedStates: omitKeys(state.managedStates, keys),
+    failedKeys: omitKeys(state.failedKeys, failed),
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────
 // STORE
 // ─────────────────────────────────────────────────────────────────
 
@@ -288,42 +383,64 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
     managedStates: {},
     mutationVersions: {},
     fetchingKeys: {},
+    failedKeys: {},
 
     // ─── SETTERS ────────────────────────────────────────────────────
 
-    setValues: (entries) => {
+    setValues: (entries) => get().applyFetched({ values: entries }),
+
+    applyFetched: (batch) => {
       const now = Date.now()
 
       set((state) => {
-        const newValues = { ...state.values }
-        const newUpdatedAt = { ...state.updatedAt }
-        const newFetchingKeys = { ...state.fetchingKeys }
+        const next: Partial<CustomFieldValueState> = {}
 
-        // Track which keys were actually applied (for CALC recomputation)
-        const appliedKeys: FieldValueKey[] = []
+        if (batch.values.length > 0) {
+          const values = { ...state.values }
+          const updatedAt = { ...state.updatedAt }
+          const appliedKeys: FieldValueKey[] = []
 
-        for (const { key, value } of entries) {
-          delete newFetchingKeys[key]
+          for (const { key, value } of batch.values) {
+            // The mutation flow owns a pending key until it confirms or rolls back.
+            if (state.pendingUpdates[key]) continue
+            values[key] = value
+            updatedAt[key] = now
+            appliedKeys.push(key)
+          }
 
-          // Skip keys with pending optimistic updates — the mutation
-          // confirmation flow owns these keys until confirmed/rolled back
-          if (state.pendingUpdates[key]) continue
-
-          newValues[key] = value
-          newUpdatedAt[key] = now
-          appliedKeys.push(key)
+          const calcValues = computeDependentCalcValues(appliedKeys, values)
+          for (const [calcKey, calcValue] of Object.entries(calcValues)) {
+            if (state.pendingUpdates[calcKey as FieldValueKey]) continue
+            values[calcKey as FieldValueKey] = calcValue
+            updatedAt[calcKey as FieldValueKey] = now
+          }
+          next.values = values
+          next.updatedAt = updatedAt
         }
 
-        // Only recompute CALCs for keys that were actually applied
-        const calcValues = computeDependentCalcValues(appliedKeys, newValues)
-        for (const [calcKey, calcValue] of Object.entries(calcValues)) {
-          // Also skip CALC keys that have pending updates
-          if (state.pendingUpdates[calcKey as FieldValueKey]) continue
-          newValues[calcKey as FieldValueKey] = calcValue
-          newUpdatedAt[calcKey as FieldValueKey] = now
+        const settled = batch.values.map((entry) => entry.key)
+        let failedKeys = omitKeys(state.failedKeys, settled)
+        const newlyFailed = (batch.failedKeys ?? []).filter(
+          (key) => (next.values ?? state.values)[key] === undefined && !(key in failedKeys)
+        )
+        if (newlyFailed.length > 0) {
+          failedKeys = { ...failedKeys }
+          for (const key of newlyFailed) failedKeys[key] = true
         }
 
-        return { values: newValues, updatedAt: newUpdatedAt, fetchingKeys: newFetchingKeys }
+        next.failedKeys = failedKeys
+        next.fetchingKeys = omitKeys(state.fetchingKeys, [...settled, ...(batch.failedKeys ?? [])])
+        next.aiStates = mergeAiStates(state, batch.aiStates)
+        next.managedStates = mergeManagedStates(state.managedStates, batch.managedStates)
+        if (batch.finishedBatchId && batch.finishedBatchId in state.loadingBatches) {
+          const { [batch.finishedBatchId]: _, ...rest } = state.loadingBatches
+          next.loadingBatches = rest
+        }
+
+        const changed = (Object.keys(next) as Array<keyof CustomFieldValueState>).some(
+          (slice) => next[slice] !== state[slice]
+        )
+        return changed ? next : state
       })
     },
 
@@ -466,15 +583,7 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
           const { [key]: _, ...rest } = state.managedStates
           return { managedStates: rest }
         }
-        const current = state.managedStates[key]
-        if (
-          current &&
-          current.connectorId === info.connectorId &&
-          current.state === info.state &&
-          current.willOverwrite === info.willOverwrite
-        ) {
-          return state
-        }
+        if (sameManagedInfo(state.managedStates[key], info)) return state
         return { managedStates: { ...state.managedStates, [key]: info } }
       })
     },
@@ -490,6 +599,7 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
 
     finishLoading: (batchId) => {
       set((state) => {
+        if (!(batchId in state.loadingBatches)) return state
         const { [batchId]: _, ...rest } = state.loadingBatches
         return { loadingBatches: rest }
       })
@@ -497,6 +607,7 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
 
     markFetching: (keys) => {
       set((state) => {
+        if (keys.every((key) => key in state.fetchingKeys)) return state
         const newFetchingKeys = { ...state.fetchingKeys }
         for (const key of keys) {
           newFetchingKeys[key] = true
@@ -532,108 +643,21 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
     // ─── INVALIDATION ───────────────────────────────────────────────
 
     invalidateResource: (recordId) => {
-      set((state) => {
-        const newValues = { ...state.values }
-        const newUpdatedAt = { ...state.updatedAt }
-        const newAiStates = { ...state.aiStates }
-        const newManagedStates = { ...state.managedStates }
-
-        for (const key of Object.keys(newValues)) {
-          if (fieldValueKeyMatchesResource(key as FieldValueKey, recordId)) {
-            delete newValues[key as FieldValueKey]
-            delete newUpdatedAt[key as FieldValueKey]
-            delete newAiStates[key as FieldValueKey]
-            delete newManagedStates[key as FieldValueKey]
-          }
-        }
-
-        return {
-          values: newValues,
-          updatedAt: newUpdatedAt,
-          aiStates: newAiStates,
-          managedStates: newManagedStates,
-        }
-      })
+      set((state) => dropCells(state, (key) => fieldValueKeyMatchesResource(key, recordId)))
     },
 
     invalidateField: (fieldRef) => {
-      set((state) => {
-        const newValues = { ...state.values }
-        const newUpdatedAt = { ...state.updatedAt }
-        const newAiStates = { ...state.aiStates }
-        const newManagedStates = { ...state.managedStates }
-
-        for (const key of Object.keys(newValues)) {
-          if (fieldValueKeyMatchesField(key as FieldValueKey, fieldRef)) {
-            delete newValues[key as FieldValueKey]
-            delete newUpdatedAt[key as FieldValueKey]
-            delete newAiStates[key as FieldValueKey]
-            delete newManagedStates[key as FieldValueKey]
-          }
-        }
-
-        return {
-          values: newValues,
-          updatedAt: newUpdatedAt,
-          aiStates: newAiStates,
-          managedStates: newManagedStates,
-        }
-      })
+      set((state) => dropCells(state, (key) => fieldValueKeyMatchesField(key, fieldRef)))
     },
 
     invalidateResources: (recordIds) => {
-      set((state) => {
-        const newValues = { ...state.values }
-        const newUpdatedAt = { ...state.updatedAt }
-        const newAiStates = { ...state.aiStates }
-        const newManagedStates = { ...state.managedStates }
-        const recordIdSet = new Set(recordIds)
-
-        for (const key of Object.keys(newValues)) {
-          const { recordId } = parseFieldValueKey(key as FieldValueKey)
-          if (recordIdSet.has(recordId)) {
-            delete newValues[key as FieldValueKey]
-            delete newUpdatedAt[key as FieldValueKey]
-            // Drop provenance markers too, else a marker the server has since
-            // removed lingers (rehydration only re-applies non-null markers).
-            delete newAiStates[key as FieldValueKey]
-            delete newManagedStates[key as FieldValueKey]
-          }
-        }
-
-        return {
-          values: newValues,
-          updatedAt: newUpdatedAt,
-          aiStates: newAiStates,
-          managedStates: newManagedStates,
-        }
-      })
+      const recordIdSet = new Set(recordIds)
+      set((state) => dropCells(state, (key) => recordIdSet.has(parseFieldValueKey(key).recordId)))
     },
 
     invalidateByDefinition: (entityDefinitionId) => {
-      set((state) => {
-        const prefix = `${entityDefinitionId}:`
-        const newValues = { ...state.values }
-        const newUpdatedAt = { ...state.updatedAt }
-        const newAiStates = { ...state.aiStates }
-        const newManagedStates = { ...state.managedStates }
-
-        for (const key of Object.keys(newValues)) {
-          if (key.startsWith(prefix)) {
-            delete newValues[key as FieldValueKey]
-            delete newUpdatedAt[key as FieldValueKey]
-            delete newAiStates[key as FieldValueKey]
-            delete newManagedStates[key as FieldValueKey]
-          }
-        }
-
-        return {
-          values: newValues,
-          updatedAt: newUpdatedAt,
-          aiStates: newAiStates,
-          managedStates: newManagedStates,
-        }
-      })
+      const prefix = `${entityDefinitionId}:`
+      set((state) => dropCells(state, (key) => key.startsWith(prefix)))
     },
 
     clearAll: () => {
@@ -647,6 +671,7 @@ export const useFieldValueStore = create<CustomFieldValueState>()(
         managedStates: {},
         mutationVersions: {},
         fetchingKeys: {},
+        failedKeys: {},
       })
     },
 
