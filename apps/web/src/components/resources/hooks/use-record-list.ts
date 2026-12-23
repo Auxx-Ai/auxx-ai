@@ -1,9 +1,12 @@
 // apps/web/src/components/resources/hooks/use-record-list.ts
 
 import type { ConditionGroup, GroupByConfig } from '@auxx/lib/conditions/client'
-import { type DroppedFilterNotice, toRecordId } from '@auxx/lib/resources/client'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type DroppedFilterNotice, type RecordId, toRecordId } from '@auxx/lib/resources/client'
+import type { FieldReference } from '@auxx/types/field'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '~/trpc/react'
+import { fieldValueFetchQueue } from '../store/field-value-fetch-queue'
+import { ingestListPage } from '../store/ingest-list-page'
 import {
   createListKey,
   EMPTY_FILTERS,
@@ -12,8 +15,10 @@ import {
   isListStale,
   type ListGroupingKey,
   type RecordMeta,
+  type RecordStoreState,
   useRecordStore,
 } from '../store/record-store'
+import { MAX_FIELD_REFS } from '../utils/build-hydrate-field-refs'
 import { useNormalizedDefinitionId } from '../utils/normalize-record-id'
 
 /** Stable empty array for default return */
@@ -25,15 +30,39 @@ const EMPTY_DROPPED: DroppedFilterNotice[] = []
 const EMPTY_GROUP_KEYS: Array<string | null> = []
 const EMPTY_GROUP_KEY_MAP = new Map<string, string | null>()
 
-/** True when a cached list query's input equals `input` apart from `excludeGroupKeys`. */
+const EMPTY_RECORDS: RecordMeta[] = []
+const EMPTY_RECORD_IDS: RecordId[] = []
+
+/** The hydrate refs each list was last queried with; they are part of its query key. */
+const hydrateRefsByList = new Map<string, FieldReference[]>()
+
+/** Selects the loaded records of `ids`, keeping the array identity until one of them changes. */
+function createRecordsSelector(entityDefinitionId: string, ids: string[]) {
+  let lastCache: Map<string, RecordMeta> | undefined
+  let last = EMPTY_RECORDS
+  return (state: RecordStoreState): RecordMeta[] => {
+    const cache = state.records[entityDefinitionId]
+    if (cache === lastCache) return last
+    lastCache = cache
+    const next = ids.flatMap((id) => cache?.get(id) ?? [])
+    const isSame = next.length === last.length && next.every((record, i) => record === last[i])
+    if (!isSame) last = next
+    return last
+  }
+}
+
+/** True when a cached list query's input equals `input` apart from collapsed groups and hydration. */
 function sameExceptExcluded(
   queryKey: readonly unknown[] | undefined,
   input: Record<string, unknown>
 ): boolean {
   const previous = (queryKey?.[1] as { input?: Record<string, unknown> } | undefined)?.input
   if (!previous) return false
-  const strip = ({ excludeGroupKeys: _excluded, ...rest }: Record<string, unknown>) =>
-    JSON.stringify(rest)
+  const strip = ({
+    excludeGroupKeys: _excluded,
+    hydrate: _hydrate,
+    ...rest
+  }: Record<string, unknown>) => JSON.stringify(rest)
   return strip(previous) === strip(input)
 }
 
@@ -68,6 +97,11 @@ interface UseRecordListOptions {
   timezone?: string
   /** Collapsed group keys (`'__empty__'` = no value), left out of the rows and `total`. */
   excludeGroupKeys?: string[]
+  /**
+   * Have each page carry its records and these field values. Read once per list: the refs join
+   * the query key, so later changes load through the fetch queue instead of refetching the list.
+   */
+  hydrateFieldRefs?: FieldReference[]
 }
 
 interface UseRecordListResult<T = RecordMeta> {
@@ -151,6 +185,7 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
   groupBy,
   timezone,
   excludeGroupKeys,
+  hydrateFieldRefs,
 }: UseRecordListOptions): UseRecordListResult<T> {
   // Canonicalize the definition prefix once — listKey, requestRecord, and all
   // records[...] reads below key by the EntityDefinition UUID.
@@ -221,8 +256,10 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
 
   const shouldFetch = enabled && !cachedList
 
+  const utils = api.useUtils()
+
   // Stable query input to prevent infinite loops
-  const queryInput = useMemo(
+  const baseInput = useMemo(
     () => ({
       entityDefinitionId,
       filters: stableFilters.length > 0 ? stableFilters : undefined,
@@ -240,19 +277,42 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
     [entityDefinitionId, stableFilters, search, stableSorting, limit, grouping]
   )
 
+  const hydrateKey = `${limit}|${listKey}`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: frozen per list, see `hydrateFieldRefs`.
+  const hydration = useMemo(() => {
+    if (!enabled || !hydrateFieldRefs?.length) return undefined
+    const { getInfiniteData } = utils.record.listFiltered
+    const previous = hydrateRefsByList.get(hydrateKey)
+    // A warm store list disables the query, so losing its cached pages would end pagination.
+    const canReuse =
+      previous && getInfiniteData({ ...baseInput, hydrate: { fieldReferences: previous } })
+    if (!canReuse && getInfiniteData(baseInput)) return undefined
+    const fieldReferences = canReuse ? previous : hydrateFieldRefs.slice(0, MAX_FIELD_REFS)
+    hydrateRefsByList.set(hydrateKey, fieldReferences)
+    return { fieldReferences, generation: fieldValueFetchQueue.getGeneration() }
+  }, [hydrateKey, enabled])
+
+  const queryInput = useMemo(
+    () =>
+      hydration
+        ? { ...baseInput, hydrate: { fieldReferences: hydration.fieldReferences } }
+        : baseInput,
+    [baseInput, hydration]
+  )
+
   // Partial input matching every `record.groupSummary` query of this list (any aggregates).
   const summaryInput = useMemo(
     () =>
       grouping
         ? {
             entityDefinitionId,
-            filters: queryInput.filters,
-            search: queryInput.search,
+            filters: baseInput.filters,
+            search: baseInput.search,
             groupBy: grouping.groupBy as GroupByConfig,
             timezone: grouping.timezone,
           }
         : undefined,
-    [grouping, entityDefinitionId, queryInput]
+    [grouping, entityDefinitionId, baseInput]
   )
 
   const {
@@ -283,7 +343,13 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
   // Get request action for batch fetching
   const requestRecord = useRecordStore((s) => s.requestRecord)
 
-  const utils = api.useUtils()
+  // A layout effect, so rows and cells find their data before anything requests it.
+  useLayoutEffect(() => {
+    if (!hydration || !data || isPlaceholderData) return
+    // An org switch cleared the stores after these pages were asked for.
+    if (hydration.generation !== fieldValueFetchQueue.getGeneration()) return
+    for (const page of data.pages) ingestListPage(page, hydration.fieldReferences)
+  }, [data, hydration, isPlaceholderData])
 
   // ─── SYNC QUERY PAGES TO STORE ───────────────────────────────────
   //
@@ -401,14 +467,31 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
   // pre-write pages.
   //
   // This hook is the only place that holds both halves — the `listKey` (store)
-  // and the `queryInput` (React Query) — which is why the mutation lives here
+  // and the query inputs (React Query) — which is why the mutation lives here
   // rather than in `useSeedCreatedRecord`, whose `listKey` is an opaque hash.
+
+  type PagesUpdater = Parameters<typeof utils.record.listFiltered.setInfiniteData>[1]
+
+  /** Update this list's cached pages, both the plain and the hydrated query's. */
+  const updatePages = useCallback(
+    (updater: PagesUpdater) => {
+      const { setInfiniteData } = utils.record.listFiltered
+      setInfiniteData(baseInput, updater)
+      const refs = new Set([hydration?.fieldReferences, hydrateRefsByList.get(hydrateKey)])
+      for (const fieldReferences of refs) {
+        if (fieldReferences) {
+          setInfiniteData({ ...baseInput, hydrate: { fieldReferences } }, updater)
+        }
+      }
+    },
+    [utils, baseInput, hydration, hydrateKey]
+  )
 
   /** Add a freshly-created record to both caches for this list. */
   const appendCreated = useCallback(
     (instanceId: string, groupKey?: string | null) => {
       useRecordStore.getState().appendCreatedRecord(listKey, instanceId, groupKey)
-      utils.record.listFiltered.setInfiniteData(queryInput, (prev) => {
+      updatePages((prev) => {
         // 🛑 Never fabricate a page. `undefined` means "never fetched"; inventing
         // one here reads as loaded data and would suppress the first real fetch
         // forever — strictly worse than the bug this exists to fix.
@@ -448,7 +531,7 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
       })
       if (groupKey !== undefined) bumpGroupCount(groupKey, 1)
     },
-    [listKey, queryInput, utils, bumpGroupCount]
+    [listKey, updatePages, bumpGroupCount]
   )
 
   /**
@@ -466,7 +549,7 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
       let groupKey: string | null | undefined =
         cachedIndex === -1 ? undefined : cached?.groupKeys?.[cachedIndex]
       useRecordStore.getState().removeRecord(entityDefinitionId, instanceId)
-      utils.record.listFiltered.setInfiniteData(queryInput, (prev) => {
+      updatePages((prev) => {
         if (!prev?.pages.length) return prev
         if (!prev.pages.some((page) => page.ids.includes(instanceId))) return prev
         return {
@@ -486,7 +569,7 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
       })
       if (groupKey !== undefined) bumpGroupCount(groupKey, -1)
     },
-    [entityDefinitionId, listKey, queryInput, utils, bumpGroupCount]
+    [entityDefinitionId, listKey, updatePages, bumpGroupCount]
   )
 
   // ─── RETURN ────────────────────────────────────────────────────────
@@ -547,32 +630,21 @@ export function useRecordList<T extends RecordMeta = RecordMeta>({
   }, [recordIds, entityDefinitionId, requestRecord])
 
   // ─── RESOLVE RECORDS FROM RECORD STORE ─────────────────────────────────
-  // Subscribe to record cache for this entity definition
-  const recordCache = useRecordStore((s) => s.records[entityDefinitionId])
-  const loadingIds = useRecordStore((s) => s.loadingIds)
-  const pendingIds = useRecordStore((s) => s.pendingFetchIds)
+  const selectRecords = useMemo(
+    () => createRecordsSelector(entityDefinitionId, recordIds),
+    [entityDefinitionId, recordIds]
+  )
+  const records = useRecordStore(selectRecords) as T[]
 
-  // Resolve records from cache - filter out undefined (not yet loaded)
-  const records = useMemo(() => {
-    if (!recordCache) return [] as T[]
-    return recordIds
-      .map((id: string) => recordCache.get(id) as T | undefined)
-      .filter((record: T | undefined): record is T => record !== undefined)
-  }, [recordCache, recordIds])
+  const missingIds = useMemo(() => {
+    if (records.length >= recordIds.length) return EMPTY_RECORD_IDS
+    const loaded = new Set(records.map((record) => record.id))
+    return recordIds.filter((id) => !loaded.has(id)).map((id) => toRecordId(entityDefinitionId, id))
+  }, [records, recordIds, entityDefinitionId])
 
-  // Check if any records are still loading
-  const isLoadingRecords = useMemo(() => {
-    if (!recordIds.length) return false
-    // Records are loading if we have fewer records than IDs, and some are pending/loading
-    if (records.length < recordIds.length) {
-      const hasLoading = recordIds.some((id: string) => {
-        const recordId = toRecordId(entityDefinitionId, id)
-        return loadingIds.has(recordId) || pendingIds.has(recordId)
-      })
-      return hasLoading
-    }
-    return false
-  }, [recordIds, records.length, loadingIds, pendingIds, entityDefinitionId])
+  const isLoadingRecords = useRecordStore((s) =>
+    missingIds.some((id) => s.loadingIds.has(id) || s.pendingFetchIds.has(id))
+  )
 
   return {
     recordIds,

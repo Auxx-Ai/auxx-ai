@@ -4,7 +4,7 @@
 
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Row } from '@tanstack/react-table'
-import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual'
+import type { VirtualItem } from '@tanstack/react-virtual'
 import { useCallback, useMemo } from 'react'
 import { useViewMetadata } from '../context/view-metadata-context'
 import type { DragDropConfig } from '../types'
@@ -13,7 +13,6 @@ import { VirtualTableRow } from './virtual-table-row'
 interface DragDropRowProps<TData> {
   row: Row<TData>
   virtualRow: VirtualItem
-  rowVirtualizer: Virtualizer<HTMLDivElement, Element>
   onRowClick?: (row: TData, event: React.MouseEvent, rowId: string) => void
   rowClassName?: (row: TData) => string | undefined
   isLastClicked?: boolean
@@ -34,7 +33,6 @@ interface DragDropRowProps<TData> {
 export function DragDropRow<TData>({
   row,
   virtualRow,
-  rowVirtualizer,
   onRowClick,
   rowClassName,
   isLastClicked = false,
@@ -121,7 +119,6 @@ export function DragDropRow<TData>({
       row={row}
       ref={combinedRef}
       virtualRow={virtualRow}
-      rowVirtualizer={rowVirtualizer}
       onRowClick={handleRowClick}
       rowClassName={rowClassName}
       isLastClicked={isLastClicked}

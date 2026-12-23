@@ -4,20 +4,15 @@ import { schema } from '@auxx/database'
 import { FieldType } from '@auxx/database/enums'
 import { FieldValueService } from '@auxx/lib/field-values'
 import type { FieldReference } from '@auxx/types/field'
-import { fieldIdSchema, resourceFieldIdSchema } from '@auxx/types/field'
+import { fieldIdSchema } from '@auxx/types/field'
 import type { RecordId } from '@auxx/types/resource'
 import { recordIdSchema } from '@auxx/types/resource'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { fieldReferenceSchema } from '~/server/lib/field-reference-schema'
 import { assertFieldValueHostsWritable } from '~/server/lib/field-value-host-access'
 import { rerouteThreadTagSet } from '~/server/lib/thread-tag-reroute'
 import { capabilityProcedure, createTRPCRouter } from '../trpc'
-
-/** Schema for FieldReference - either ResourceFieldId or FieldPath */
-const fieldReferenceSchema = z.union([
-  resourceFieldIdSchema, // Direct field: "contact:email"
-  z.array(resourceFieldIdSchema).min(1), // Path: ["product:vendor", "vendor:name"]
-])
 
 /** Typed value input schema for multi-value fields */
 const typedValueInputSchema = z.object({

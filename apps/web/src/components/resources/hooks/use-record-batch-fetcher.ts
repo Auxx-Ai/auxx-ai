@@ -1,13 +1,11 @@
 // apps/web/src/components/resources/hooks/use-record-batch-fetcher.ts
 
 import type { RecordId } from '@auxx/lib/resources/client'
-import { getDefinitionId, toRecordId } from '@auxx/lib/resources/client'
 import { useEffect, useMemo, useState } from 'react'
-import { hydrateMultipleRecords } from '~/components/resources/store/hydrate-field-values'
 import { api } from '~/trpc/react'
-import { getRecordStoreState, type RecordMeta, useRecordStore } from '../store/record-store'
-import { useResourceStore } from '../store/resource-store'
-import { getNormalizedRecordId, usePrefixEpoch } from '../utils/normalize-record-id'
+import { ingestRecords } from '../store/ingest-records'
+import { getRecordStoreState, useRecordStore } from '../store/record-store'
+import { usePrefixEpoch } from '../utils/normalize-record-id'
 
 const BATCH_DELAY = 50
 const EMPTY_ITEMS: RecordId[] = []
@@ -20,8 +18,6 @@ const EMPTY_ITEMS: RecordId[] = []
  * Pattern: subscribe to pendingFetchIds.size → schedule batch → fetch all types together → distribute to store → hydrate
  */
 export function useRecordBatchFetcher() {
-  // Get getResourceById from store (stable reference)
-  const getResourceById = useResourceStore((s) => s.getResourceById)
   // Track current batch being fetched (mixed RecordIds)
   const [currentBatch, setCurrentBatch] = useState<RecordId[]>([])
 
@@ -76,48 +72,7 @@ export function useRecordBatchFetcher() {
       return
     }
 
-    // Group results by entityDefinitionId for store update
-    const byEntityDefinitionId = new Map<string, RecordMeta[]>()
-    const foundIds = new Set<RecordId>()
-
-    for (const item of Object.values(data)) {
-      // Canonicalize the recordId so items stored under type-name prefixes
-      // (e.g. "contact:<id>") land in the same cache slot as items stored
-      // under the EntityDefinition UUID. Prevents duplicate slots for the
-      // same underlying entity and unblocks reads that were requested under
-      // either prefix form.
-      const canonicalRecordId = getNormalizedRecordId(item.recordId as RecordId)
-
-      const record: RecordMeta = {
-        id: item.id,
-        createdAt: item.createdAt instanceof Date ? item.createdAt.toISOString() : item.createdAt,
-        updatedAt: item.updatedAt instanceof Date ? item.updatedAt.toISOString() : item.updatedAt,
-        ...item.data,
-        recordId: canonicalRecordId,
-        displayName: item.displayName,
-        secondaryInfo: item.secondaryInfo,
-        avatarUrl: item.avatarUrl,
-        sources: item.sources,
-        // The row-effective rung, resolved server-side in the SAME query as the
-        // row (plan v3/03 §5.2). `_access` is a TOP-LEVEL sibling of `item.data`,
-        // so the `...item.data` spread above does not carry it — every row-scoped
-        // affordance in the app reads it from here.
-        _access: item._access,
-      }
-
-      const entityDefinitionId = getDefinitionId(canonicalRecordId)
-
-      const list = byEntityDefinitionId.get(entityDefinitionId) ?? []
-      list.push(record)
-      byEntityDefinitionId.set(entityDefinitionId, list)
-
-      // Track both the original and canonical forms as found so `missingIds`
-      // below isn't confused by requests that used the type-name prefix.
-      foundIds.add(item.recordId)
-      if (canonicalRecordId !== item.recordId) {
-        foundIds.add(canonicalRecordId)
-      }
-    }
+    const foundIds = ingestRecords(Object.values(data))
 
     // Identify missing items (requested but not returned = deleted/invalid)
     const missingIds = currentBatch.filter((id) => !foundIds.has(id))
@@ -125,11 +80,7 @@ export function useRecordBatchFetcher() {
       console.debug('[RecordBatchFetcher] Records not found:', missingIds)
     }
 
-    // Update record store (still organized by resourceType internally)
     const store = getRecordStoreState()
-    for (const [entityDefinitionId, records] of byEntityDefinitionId) {
-      store.setRecords(entityDefinitionId, records)
-    }
 
     // Mark missing items as not found
     if (missingIds.length > 0) {
@@ -139,23 +90,9 @@ export function useRecordBatchFetcher() {
     // Complete the batch (removes from loadingIds)
     store.completeBatch(currentBatch)
 
-    // Hydrate field values into fieldValueStore
-    for (const [entityDefinitionId, records] of byEntityDefinitionId) {
-      const resource = getResourceById(entityDefinitionId)
-      if (resource) {
-        hydrateMultipleRecords(
-          resource,
-          records.map((r) => ({
-            recordId: toRecordId(entityDefinitionId, r.id),
-            data: r as Record<string, unknown>,
-          }))
-        )
-      }
-    }
-
     // Clear batch to allow next fetch
     setCurrentBatch([])
-  }, [data, currentBatch, getResourceById])
+  }, [data, currentBatch])
 
   // Handle error
   useEffect(() => {

@@ -363,3 +363,206 @@ describe('refetch (realtime catch-up)', () => {
     expect(calls).toHaveLength(0)
   })
 })
+
+describe('store writes per page', () => {
+  const REF = `${WORK_ORDER_DEF}:f1` as FieldReference
+  const recordIdOf = (i: number) => `${WORK_ORDER_DEF}:r${i}` as RecordId
+  const keyOf = (i: number) => `${recordIdOf(i)}:${REF}` as FieldValueKey
+
+  beforeEach(() => {
+    getResourceStoreState().setResources([workOrderResource])
+  })
+
+  it('merges values, AI markers and managed markers in one notification', async () => {
+    const sync = { connectorId: 'c1', state: 'synced', willOverwrite: true } as any
+    let respond!: (result: any) => void
+    fieldValueFetchQueue.setFetchFn(() => new Promise((resolve) => (respond = resolve)))
+    fieldValueFetchQueue.queueFetchBatch(
+      Array.from({ length: 50 }, (_, i) => ({ recordId: recordIdOf(i), fieldRef: REF }))
+    )
+    await vi.runAllTimersAsync()
+
+    const listener = vi.fn()
+    const unsubscribe = useFieldValueStore.subscribe(listener)
+    respond({
+      values: Array.from({ length: 50 }, (_, i) => ({
+        recordId: recordIdOf(i),
+        fieldRef: REF,
+        value: `v${i}`,
+        aiStatus: 'result',
+        sync,
+      })),
+    })
+    await vi.runAllTimersAsync()
+    unsubscribe()
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    const state = useFieldValueStore.getState()
+    expect(Object.keys(state.aiStates)).toHaveLength(50)
+    expect(state.managedStates[keyOf(49)]).toBe(sync)
+    expect(state.fetchingKeys).toEqual({})
+    expect(state.loadingBatches).toEqual({})
+  })
+
+  it('marks a burst of queueFetch calls in one notification, before any timer', async () => {
+    fieldValueFetchQueue.setFetchFn(makeFetchFn([]))
+    const listener = vi.fn()
+    const unsubscribe = useFieldValueStore.subscribe(listener)
+    for (let i = 0; i < 100; i++) {
+      expect(fieldValueFetchQueue.queueFetch(recordIdOf(i), REF)).toBe(true)
+      expect(fieldValueFetchQueue.queueFetch(recordIdOf(i), REF)).toBe(false)
+    }
+    await Promise.resolve()
+    unsubscribe()
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(Object.keys(useFieldValueStore.getState().fetchingKeys)).toHaveLength(100)
+  })
+
+  it('leaves no marker behind for a value that landed first or a reset', async () => {
+    fieldValueFetchQueue.setFetchFn(makeFetchFn([]))
+    fieldValueFetchQueue.queueFetch(recordIdOf(1), REF)
+    useFieldValueStore.getState().setValues([{ key: keyOf(1), value: 'x' }])
+    await Promise.resolve()
+    expect(useFieldValueStore.getState().fetchingKeys).toEqual({})
+
+    fieldValueFetchQueue.queueFetch(recordIdOf(2), REF)
+    fieldValueFetchQueue.reset()
+    await vi.runAllTimersAsync()
+    expect(useFieldValueStore.getState().fetchingKeys).toEqual({})
+  })
+})
+
+describe('applyFetched marker semantics', () => {
+  const key = 'thread:t1:thread:subject' as FieldValueKey
+  const info = { connectorId: 'c1', state: 'synced', willOverwrite: true } as any
+
+  it('keeps identities when nothing changed and clears on an authoritative null', () => {
+    const { applyFetched } = useFieldValueStore.getState()
+    applyFetched({ values: [], managedStates: new Map([[key, info]]) })
+    const before = useFieldValueStore.getState()
+    applyFetched({ values: [], managedStates: new Map([[key, { ...info }]]) })
+    expect(useFieldValueStore.getState()).toBe(before)
+    expect(before.managedStates[key]).toBe(info)
+
+    applyFetched({ values: [], managedStates: new Map([[key, null]]) })
+    expect(key in useFieldValueStore.getState().managedStates).toBe(false)
+  })
+
+  it('leaves pending values and pending AI markers alone', () => {
+    const store = useFieldValueStore.getState()
+    store.setValueOptimistic(key, 'mine')
+    store.setAiStateOptimistic(key, 'generating' as any)
+    store.applyFetched({
+      values: [{ key, value: 'server' }],
+      aiStates: [{ key, state: { status: 'result' as any } }],
+    })
+    const state = useFieldValueStore.getState()
+    expect(state.values[key]).toBe('mine')
+    expect(state.aiStates[key]?.status).toBe('generating')
+    expect(key in state.pendingAiStates).toBe(true)
+  })
+})
+
+describe('failed fetches', () => {
+  const REF = 'thread:subject' as FieldReference
+  const key = 'thread:t1:thread:subject' as FieldValueKey
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  it('retries twice with the marker kept, then marks the key failed and not null', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new Error('network')
+    })
+    fieldValueFetchQueue.setFetchFn(fetchFn)
+    fieldValueFetchQueue.queueFetch('thread:t1', REF)
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(useFieldValueStore.getState().isKeyFetching(key)).toBe(true)
+
+    await vi.runAllTimersAsync()
+    const state = useFieldValueStore.getState()
+    expect(fetchFn).toHaveBeenCalledTimes(3)
+    expect(key in state.values).toBe(false)
+    expect(state.failedKeys).toEqual({ [key]: true })
+    expect(state.isKeyFetching(key)).toBe(false)
+    expect(state.loadingBatches).toEqual({})
+  })
+
+  it('recovers when the failed key is queued again', async () => {
+    fieldValueFetchQueue.setFetchFn(async () => {
+      throw new Error('network')
+    })
+    fieldValueFetchQueue.queueFetch('thread:t1', REF)
+    await vi.runAllTimersAsync()
+
+    fieldValueFetchQueue.setFetchFn(makeFetchFn([]))
+    expect(fieldValueFetchQueue.queueFetch('thread:t1', REF)).toBe(true)
+    await vi.runAllTimersAsync()
+    const state = useFieldValueStore.getState()
+    expect(state.values[key]).toBe('v:thread:t1')
+    expect(state.failedKeys).toEqual({})
+  })
+
+  it.each([
+    [403, 1],
+    [429, 3],
+    [500, 3],
+  ])('answers HTTP %i with %i attempt(s)', async (httpStatus, attempts) => {
+    const fetchFn = vi.fn(async () => {
+      throw Object.assign(new Error('x'), { data: { httpStatus } })
+    })
+    fieldValueFetchQueue.setFetchFn(fetchFn)
+    fieldValueFetchQueue.queueFetch('thread:t1', REF)
+    await vi.runAllTimersAsync()
+    expect(fetchFn).toHaveBeenCalledTimes(attempts)
+    expect(key in useFieldValueStore.getState().failedKeys).toBe(true)
+  })
+
+  it('stops retrying after a reset', async () => {
+    const fetchFn = vi.fn(async () => {
+      throw new Error('network')
+    })
+    fieldValueFetchQueue.setFetchFn(fetchFn)
+    fieldValueFetchQueue.queueFetch('thread:t1', REF)
+    await vi.advanceTimersByTimeAsync(1)
+    fieldValueFetchQueue.reset()
+    useFieldValueStore.getState().clearAll()
+    await vi.runAllTimersAsync()
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(useFieldValueStore.getState().failedKeys).toEqual({})
+  })
+
+  it('drops the failed mark on invalidation', () => {
+    useFieldValueStore.getState().applyFetched({ values: [], failedKeys: [key] })
+    useFieldValueStore.getState().invalidateResource('thread:t1')
+    expect(useFieldValueStore.getState().failedKeys).toEqual({})
+  })
+
+  it('splits refs at 50 and fails only the ref chunk that failed', async () => {
+    const calls: FetchCall[] = []
+    fieldValueFetchQueue.setFetchFn(async (params) => {
+      calls.push(params)
+      if (params.fieldReferences.includes('thread:f0' as FieldReference)) {
+        throw Object.assign(new Error('bad'), { data: { httpStatus: 400 } })
+      }
+      return { values: [] }
+    })
+    fieldValueFetchQueue.queueFetchBatch(
+      Array.from({ length: 60 }, (_, i) => ({
+        recordId: 'thread:t1' as RecordId,
+        fieldRef: `thread:f${i}` as FieldReference,
+      }))
+    )
+    await vi.runAllTimersAsync()
+
+    expect(calls.map((call) => call.fieldReferences.length)).toEqual([50, 10])
+    const state = useFieldValueStore.getState()
+    expect(Object.keys(state.failedKeys)).toHaveLength(50)
+    expect(Object.keys(state.values)).toHaveLength(10)
+    expect(state.values['thread:t1:thread:f59' as FieldValueKey]).toBeNull()
+  })
+})

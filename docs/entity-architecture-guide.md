@@ -320,6 +320,10 @@ store (`api.record.getByIds`).
   `invalidateResource(recordId)`, `invalidateField(fieldRef)`, `invalidateByDefinition(entityDefId)`.
 - **`field-value-fetch-queue.ts`** — dedupes and batches value requests into `fieldValue.batchGet`,
   enqueued in `useLayoutEffect` (before paint) to avoid first-render flicker.
+  A chunk that still fails after its retries marks its keys in `failedKeys`; cells render "Couldn't load", never an empty value.
+- **First page in one request** — `record.listFiltered` takes an optional `hydrate.fieldReferences` and returns `records` +
+  `fieldValues` for the page through the same gated reads as `record.getByIds` / `fieldValue.batchGet`. `useRecordList` ingests
+  them (absent keys only); if they are missing, the batch fetcher and queue load as before.
 - **`dynamic-table/stores/dynamic-table-store.ts`** — view/column/sort/filter state (slice-based),
   hydrated from server + persisted to localStorage.
 - **`dynamic-table/stores/selection-store.ts`** — Excel-style row/cell range selection, fill-drag, copy

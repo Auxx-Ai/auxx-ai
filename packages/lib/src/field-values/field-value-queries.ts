@@ -13,6 +13,7 @@ import {
 } from '@auxx/types/field'
 import type { RecordId } from '@auxx/types/resource'
 import { and, asc, eq, inArray, isNotNull, or, type SQL, sql } from 'drizzle-orm'
+import { PgTransaction } from 'drizzle-orm/pg-core'
 import { findCachedResource } from '../cache'
 import type { FieldOptions } from '../custom-fields/field-options'
 import { listItemBindingsForInstances } from '../data-connectors/item-bindings'
@@ -450,7 +451,8 @@ function composedNameValue(
  * 3. Fetch vendor:name for all vendors
  * 4. Map results back to source products
  *
- * Query count = max path depth (e.g., depth 2 = 2 queries, regardless of record count)
+ * All direct refs share one `FieldValue` query; each path costs one query per hop, regardless of
+ * record count. Values come back grouped by lane, not in `fieldReferences` order.
  *
  * @param ctx - Field value context
  * @param registryService - Resource registry service for field type lookups
@@ -525,27 +527,79 @@ export async function batchGetValues(
   // Validate all field references upfront (fail-fast)
   await validateFieldReferences(ctx.organizationId, fieldReferences)
 
-  // Fast path: if all refs are direct fields (not multi-hop paths), batch into a single query
-  const allDirect = fieldReferences.every((ref) => !isFieldPath(ref))
+  const directRefs: FieldReference[] = []
+  const pathRefs: FieldReference[] = []
+  for (const ref of fieldReferences) {
+    const isDirect = !isFieldPath(ref) || ref.length === 1
+    ;(isDirect ? directRefs : pathRefs).push(ref)
+  }
 
+  const reads: Array<() => Promise<TypedFieldValueResult[]>> = pathRefs.map(
+    (ref) => () => resolveFieldReference(ctx, recordIds, ref)
+  )
+  if (directRefs.length > 0) {
+    reads.unshift(() => resolveDirectReferences(ctx, recordIds, directRefs))
+  }
+
+  // One transaction is one connection, so its reads stay sequential.
+  const width = ctx.db instanceof PgTransaction ? 1 : PATH_READ_CONCURRENCY
   const results: TypedFieldValueResult[] = []
-
-  if (allDirect) {
-    const direct = await batchGetAllDirectFieldValues(
-      ctx,
-      recordIds,
-      fieldReferences as ResourceFieldId[]
-    )
-    results.push(...direct.values)
-  } else {
-    // Slow path: sequential per-field resolution (handles relationship traversals)
-    for (const ref of fieldReferences) {
-      const refResults = await resolveFieldReference(ctx, recordIds, ref)
-      results.push(...refResults)
-    }
+  for (let i = 0; i < reads.length; i += width) {
+    const batch = await Promise.all(reads.slice(i, i + width).map((read) => read()))
+    results.push(...batch.flat())
   }
 
   return { values: mailGate ? mailGate.filterValues(results) : results }
+}
+
+/** Lanes of one `batchGetValues` call in flight at once; the pg pool is shared by the process. */
+const PATH_READ_CONCURRENCY = 4
+
+/** A direct reference resolved to the definition and canonical field it names. */
+interface DirectField {
+  ref: ResourceFieldId
+  /** Canonical `Resource.id` of the ref's definition. */
+  resourceId: string
+  fieldId: string
+  fieldType: FieldType
+  fieldOptions?: FieldOptions
+}
+
+/**
+ * Read direct references once per field, echoing each value under every form the caller sent
+ * (single-hop path, slug or id definition, static key or row id).
+ */
+async function resolveDirectReferences(
+  ctx: FieldValueContext,
+  recordIds: RecordId[],
+  refs: FieldReference[]
+): Promise<TypedFieldValueResult[]> {
+  const fields = new Map<string, DirectField>()
+  const formsByRef = new Map<FieldReference, Map<string, FieldReference>>()
+
+  for (const requested of refs) {
+    const [ref] = normalizeFieldReference(requested)
+    const { entityDefinitionId, fieldId: rawFieldId } = parseResourceFieldId(ref)
+    const resource = await findCachedResource(ctx.organizationId, entityDefinitionId)
+    const info = await getFieldInfoFromRegistry(ctx.organizationId, entityDefinitionId, rawFieldId)
+    const resourceId = resource?.id ?? entityDefinitionId
+
+    const key = `${resourceId}:${info.fieldId}`
+    let field = fields.get(key)
+    if (!field) {
+      field = { ref, resourceId, ...info }
+      fields.set(key, field)
+      formsByRef.set(ref, new Map())
+    }
+    formsByRef.get(field.ref)!.set(JSON.stringify(requested), requested)
+  }
+
+  const values = await batchGetAllDirectFieldValues(ctx, recordIds, [...fields.values()])
+  return values.flatMap((value) =>
+    [...formsByRef.get(value.fieldRef)!.values()].map((fieldRef) =>
+      fieldRef === value.fieldRef ? value : { ...value, fieldRef }
+    )
+  )
 }
 
 /** No grant-only relationship targets in play — the overwhelmingly common case. */
@@ -611,119 +665,102 @@ async function resolveGrantedRelatedIds(
 async function batchGetAllDirectFieldValues(
   ctx: FieldValueContext,
   recordIds: RecordId[],
-  fieldRefs: ResourceFieldId[]
-): Promise<BatchFieldValueResult> {
-  const entityInstanceIds = recordIds.map((rid) => parseRecordId(rid).entityInstanceId)
-
-  // Build lookup: instanceId → full RecordId
+  fields: DirectField[]
+): Promise<TypedFieldValueResult[]> {
   const instanceToRecordId = new Map<string, RecordId>()
+  // Keyed by the definition form the caller used: resolvers stamp it onto the RecordIds they return.
+  const instanceIdsByDef = new Map<string, string[]>()
   for (const rid of recordIds) {
-    const { entityInstanceId } = parseRecordId(rid)
+    const { entityDefinitionId, entityInstanceId } = parseRecordId(rid)
     instanceToRecordId.set(entityInstanceId, rid)
+    const ids = instanceIdsByDef.get(entityDefinitionId)
+    if (ids) ids.push(entityInstanceId)
+    else instanceIdsByDef.set(entityDefinitionId, [entityInstanceId])
   }
 
-  // Resolve each ref to its canonical field id (DB row id for system fields) and key
-  // every lookup by it. This is what lets a static-form ref (`contact:firstName`) and a
-  // row-id ref both query FieldValue under the id values are actually stored under.
-  // `fieldIdToRef` keeps the *original* ref as its value so the response echoes the form
-  // the client requested (its store key agrees).
-  const fieldIdToRef = new Map<string, ResourceFieldId>()
-  const allFieldIds: string[] = []
-  const fieldTypeMap = new Map<string, FieldType>()
-  const fieldOptionsMap = new Map<string, FieldOptions | undefined>()
-  for (const ref of fieldRefs) {
-    const { entityDefinitionId, fieldId: rawFieldId } = parseResourceFieldId(ref)
-    const info = await getFieldInfoFromRegistry(ctx.organizationId, entityDefinitionId, rawFieldId)
-    const fieldId = info.fieldId // canonical
-    fieldIdToRef.set(fieldId, ref)
-    allFieldIds.push(fieldId)
-    fieldTypeMap.set(fieldId, info.fieldType)
-    fieldOptionsMap.set(fieldId, info.fieldOptions)
+  // Column and virtual fields are read per definition; FieldValue rows are keyed by field id, so
+  // one query serves every definition in the batch.
+  const fieldValueFields = new Map<string, DirectField>()
+  const groups: Array<{ defId: string; instanceIds: string[]; categorized: CategorizedFields }> = []
+  const unmatched = new Set(fields)
+  for (const [defId, instanceIds] of instanceIdsByDef) {
+    const resource = await findCachedResource(ctx.organizationId, defId)
+    const ownFields = fields.filter((field) => field.resourceId === (resource?.id ?? defId))
+    const categorized = await categorizeFields(ctx, ownFields, defId)
+    groups.push({ defId, instanceIds, categorized })
+    for (const field of ownFields) unmatched.delete(field)
+    for (const field of categorized.fieldValueFields) fieldValueFields.set(field.fieldId, field)
   }
-
-  // Separate NAME fields
-  const nameFieldIds = allFieldIds.filter((fid) => fieldTypeMap.get(fid) === FieldTypeEnum.NAME)
-
-  // Categorize remaining fields into system vs FieldValue-backed
-  const { entityDefinitionId } = parseRecordId(recordIds[0]!)
-  const categorized = await categorizeFields(
-    ctx,
-    fieldRefs,
-    entityDefinitionId,
-    fieldTypeMap,
-    fieldOptionsMap
-  )
+  // An anchor whose definition is not in the resource cache can still hold FieldValue rows.
+  for (const field of unmatched) {
+    if (field.fieldType !== FieldTypeEnum.NAME) fieldValueFields.set(field.fieldId, field)
+  }
 
   const results: TypedFieldValueResult[] = []
 
-  // FieldValue-backed fields (custom resource fields + system fields stored in FieldValue)
-  if (categorized.fieldValueFieldIds.length > 0) {
+  if (fieldValueFields.size > 0) {
     const fvResults = await fetchFieldValueResults(
       ctx,
-      entityInstanceIds,
-      categorized.fieldValueFieldIds,
-      instanceToRecordId,
-      fieldIdToRef,
-      fieldTypeMap,
-      fieldOptionsMap
+      [...instanceToRecordId.keys()],
+      fieldValueFields,
+      instanceToRecordId
     )
     results.push(...fvResults)
   }
 
-  // System table fields (Layer 1)
-  if (categorized.systemDbFields.length > 0) {
-    const systemResults = await resolveSystemTableFields(
-      ctx,
-      entityDefinitionId as TableId,
-      entityInstanceIds,
-      categorized.systemDbFields
-    )
-    results.push(...systemResults)
-  }
+  for (const { defId, instanceIds, categorized } of groups) {
+    // System table fields (Layer 1)
+    if (categorized.systemDbFields.length > 0) {
+      const systemResults = await resolveSystemTableFields(
+        ctx,
+        defId as TableId,
+        instanceIds,
+        categorized.systemDbFields
+      )
+      results.push(...systemResults)
+    }
 
-  // EntityInstance column fields (created_at/updated_at/id on EntityDefinition entities)
-  if (categorized.entityInstanceDbFields.length > 0) {
-    const entityInstanceResults = await resolveEntityInstanceFields(
-      ctx,
-      entityDefinitionId,
-      entityInstanceIds,
-      categorized.entityInstanceDbFields
-    )
-    results.push(...entityInstanceResults)
-  }
+    // EntityInstance column fields (created_at/updated_at/id on EntityDefinition entities)
+    if (categorized.entityInstanceDbFields.length > 0) {
+      const entityInstanceResults = await resolveEntityInstanceFields(
+        ctx,
+        defId,
+        instanceIds,
+        categorized.entityInstanceDbFields
+      )
+      results.push(...entityInstanceResults)
+    }
 
-  // Virtual fields (Layer 2)
-  if (categorized.virtualFields.length > 0) {
-    const virtualResults = await fetchVirtualFieldResults(
-      ctx,
-      entityDefinitionId,
-      entityInstanceIds,
-      categorized.virtualFields,
-      categorized.fieldIdToKeyMap,
-      instanceToRecordId
-    )
-    results.push(...virtualResults)
+    // Virtual fields (Layer 2)
+    if (categorized.virtualFields.length > 0) {
+      const virtualResults = await fetchVirtualFieldResults(
+        ctx,
+        defId,
+        instanceIds,
+        categorized.virtualFields,
+        categorized.fieldIdToKeyMap,
+        instanceToRecordId
+      )
+      results.push(...virtualResults)
+    }
   }
 
   // NAME fields
-  for (const nameFieldId of nameFieldIds) {
-    const nameValues = await resolveNameFieldValues(ctx, recordIds, nameFieldId)
-    const ref = fieldIdToRef.get(nameFieldId)!
-    const nameFieldType = fieldTypeMap.get(nameFieldId)!
-    const nameFieldOptions = fieldOptionsMap.get(nameFieldId)
-
+  for (const field of fields) {
+    if (field.fieldType !== FieldTypeEnum.NAME) continue
+    const nameValues = await resolveNameFieldValues(ctx, recordIds, field.fieldId)
     for (const [recordId, value] of nameValues) {
       results.push({
         recordId,
-        fieldRef: ref,
+        fieldRef: field.ref,
         value,
-        fieldType: nameFieldType,
-        fieldOptions: nameFieldOptions,
+        fieldType: field.fieldType,
+        fieldOptions: field.fieldOptions,
       })
     }
   }
 
-  return { values: results }
+  return results
 }
 
 // =============================================================================
@@ -746,7 +783,7 @@ interface CategorizedFields {
     fieldType: FieldType
     fieldOptions?: FieldOptions
   }>
-  fieldValueFieldIds: string[]
+  fieldValueFields: DirectField[]
   fieldIdToKeyMap: Map<string, string>
 }
 
@@ -767,38 +804,24 @@ function isEntityInstanceColumn(dbColumn: string): boolean {
  */
 async function categorizeFields(
   ctx: FieldValueContext,
-  fieldRefs: ResourceFieldId[],
-  entityDefinitionId: string,
-  fieldTypeMap: Map<string, FieldType>,
-  fieldOptionsMap: Map<string, FieldOptions | undefined>
+  fields: DirectField[],
+  entityDefinitionId: string
 ): Promise<CategorizedFields> {
-  // `isSystem` (old system types: thread/user/…) gates the system-table (Layer 1) and
-  // virtual (Layer 2) categorization. But canonical-id resolution must run for ANY
-  // registered resource — including EntityDefinition-backed ones (contact/ticket), which
-  // are NOT `isSystemResourceId` yet still have system fields whose row id ≠ static key.
-  // So always load the cached resource to map a static-key ref → its canonical row id.
+  // Gates the system-table (Layer 1) and virtual (Layer 2) categories.
   const isSystem = isSystemResourceId(entityDefinitionId)
   const cachedResource = await findCachedResource(ctx.organizationId, entityDefinitionId)
 
   const systemDbFields: SystemFieldDescriptor[] = []
   const entityInstanceDbFields: SystemFieldDescriptor[] = []
   const virtualFields: CategorizedFields['virtualFields'] = []
-  const fieldValueFieldIds: string[] = []
+  const fieldValueFields: DirectField[] = []
   const fieldIdToKeyMap = new Map<string, string>()
 
-  for (const ref of fieldRefs) {
-    const { fieldId: rawFieldId } = parseResourceFieldId(ref)
-    const cachedField = cachedResource?.fields.find(
-      (f) => f.id === rawFieldId || f.key === rawFieldId
-    )
-    // Canonical id: the DB row id (cachedField.id) where a CustomField row exists, else the
-    // parsed id. Static-key refs (e.g. `contact:firstName`) resolve to the row id values are
-    // stored under; all maps + the FieldValue query key by it.
-    const fieldId = cachedField?.id ?? rawFieldId
-    const fieldType = fieldTypeMap.get(fieldId)
-
+  for (const field of fields) {
+    const { ref, fieldId, fieldType, fieldOptions } = field
     // Skip NAME fields (handled separately)
-    if (!fieldType || fieldType === FieldTypeEnum.NAME) continue
+    if (fieldType === FieldTypeEnum.NAME) continue
+    const cachedField = cachedResource?.fields.find((f) => f.id === fieldId)
 
     if (isSystem && cachedField?.dbColumn) {
       systemDbFields.push({
@@ -806,7 +829,7 @@ async function categorizeFields(
         fieldId,
         fieldRef: ref,
         fieldType,
-        fieldOptions: fieldOptionsMap.get(fieldId),
+        fieldOptions,
         dbColumn: cachedField.dbColumn,
         relationship: cachedField.relationship,
       })
@@ -816,7 +839,7 @@ async function categorizeFields(
         fieldId,
         fieldRef: ref,
         fieldType,
-        fieldOptions: fieldOptionsMap.get(fieldId),
+        fieldOptions,
       })
       fieldIdToKeyMap.set(cachedField.key, fieldId)
     } else if (!isSystem && cachedField?.dbColumn && isEntityInstanceColumn(cachedField.dbColumn)) {
@@ -828,13 +851,13 @@ async function categorizeFields(
         fieldId,
         fieldRef: ref,
         fieldType,
-        fieldOptions: fieldOptionsMap.get(fieldId),
+        fieldOptions,
         dbColumn: cachedField.dbColumn,
         relationship: cachedField.relationship,
       })
     } else {
       // System field stored in FieldValue (e.g. tags), or a custom/non-system field.
-      fieldValueFieldIds.push(fieldId)
+      fieldValueFields.push(field)
     }
   }
 
@@ -842,7 +865,7 @@ async function categorizeFields(
     systemDbFields,
     entityInstanceDbFields,
     virtualFields,
-    fieldValueFieldIds,
+    fieldValueFields,
     fieldIdToKeyMap,
   }
 }
@@ -889,11 +912,8 @@ function fieldValueColumns(valueJsonWhen: SQL | true) {
 async function fetchFieldValueResults(
   ctx: FieldValueContext,
   entityInstanceIds: string[],
-  fieldIds: string[],
-  instanceToRecordId: Map<string, RecordId>,
-  fieldIdToRef: Map<string, ResourceFieldId>,
-  fieldTypeMap: Map<string, FieldType>,
-  fieldOptionsMap: Map<string, FieldOptions | undefined>
+  fields: ReadonlyMap<string, DirectField>,
+  instanceToRecordId: Map<string, RecordId>
 ): Promise<TypedFieldValueResult[]> {
   // `valueJson` is the `{ v, meta }` envelope: the value for json-typed fields,
   // and metadata (AI provenance, a CURRENCY row's ISO code) for any type. Ship
@@ -917,7 +937,7 @@ async function fetchFieldValueResults(
       .where(
         and(
           eq(schema.FieldValue.organizationId, ctx.organizationId),
-          inArray(schema.FieldValue.fieldId, fieldIds),
+          inArray(schema.FieldValue.fieldId, [...fields.keys()]),
           inArray(schema.FieldValue.entityId, entityInstanceIds)
         )
       )
@@ -950,15 +970,14 @@ async function fetchFieldValueResults(
     const entityId = fieldRows[0]!.entityId
     const fieldId = fieldRows[0]!.fieldId
     const recordId = instanceToRecordId.get(entityId)
-    const fieldRef = fieldIdToRef.get(fieldId)
-    const fieldType = fieldTypeMap.get(fieldId)
+    const field = fields.get(fieldId)
 
-    if (!recordId || !fieldRef || !fieldType) continue
+    if (!recordId || !field) continue
+    const { ref: fieldRef, fieldType, fieldOptions } = field
     // §7 — a stored row on a computed field type was invented by a caller that
     // bypassed the converters. Skip it; a read must never fail on one.
     if (isComputedStoredFieldType(fieldType)) continue
 
-    const fieldOptions = fieldOptionsMap.get(fieldId)
     const isMulti = isArrayReturnFieldType(fieldType, fieldOptions)
 
     // Read enforcement (v2 Phase 5 §2) — a relationship pointing at a def the
@@ -1060,12 +1079,9 @@ async function fetchFieldValueResults(
   for (const [entityId, bindings] of bindingsByInstance) {
     const recordId = instanceToRecordId.get(entityId)
     if (!recordId) continue
-    for (const fieldId of fieldIds) {
+    for (const [fieldId, { ref: fieldRef, fieldType, fieldOptions }] of fields) {
       if (grouped.has(`${entityId}:${fieldId}`)) continue
-      const fieldRef = fieldIdToRef.get(fieldId)
-      const fieldType = fieldTypeMap.get(fieldId)
-      if (!fieldRef || !fieldType || isComputedStoredFieldType(fieldType)) continue
-      const fieldOptions = fieldOptionsMap.get(fieldId)
+      if (isComputedStoredFieldType(fieldType)) continue
       const sync = resolveCellSyncState({
         fieldId,
         field: { type: fieldType, options: fieldOptions },

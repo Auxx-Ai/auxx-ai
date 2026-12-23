@@ -1,41 +1,42 @@
 // apps/web/src/components/resources/store/field-value-fetch-queue.ts
 
-import type { CellSyncInfo } from '@auxx/lib/data-connectors/client'
-import type { AiStatus, AiValueMetadata } from '@auxx/lib/realtime/client'
 import type { RecordId } from '@auxx/lib/resources/client'
 import { fieldRefToKey, isResourceFieldId, type ResourceFieldId } from '@auxx/types/field'
 import { generateId } from '@auxx/utils/generateId'
+import { errorStatus } from '~/trpc/query-client'
+import { MAX_FIELD_REFS } from '../utils/build-hydrate-field-refs'
 import { buildCanonicalFieldValueKey, canonicalizeFieldRef } from '../utils/canonicalize-field-ref'
 import { getNormalizedRecordId, tryNormalizeRecordId } from '../utils/normalize-record-id'
 import { ensureCalcValue } from './calc-value-computer'
 import { computedFieldRegistry } from './computed-field-registry'
+import { buildFetchedBatch, type FetchedFieldValue } from './fetched-field-values'
 import {
   buildFieldValueKey,
   type FieldReference,
   type FieldValueKey,
   normalizeFieldRef,
-  type StoredFieldValue,
   useFieldValueStore,
 } from './field-value-store'
 import { useResourceStore } from './resource-store'
 
 const BATCH_SIZE = 100
 const DEFAULT_DEBOUNCE_MS = 50
+/** Backoff before each retry of a failed chunk; its length is the retry limit. */
+const RETRY_DELAYS_MS = [300, 900]
 
-/**
- * Function signature for the batch fetch API call.
- */
-type FetchFn = (params: { recordIds: RecordId[]; fieldReferences: FieldReference[] }) => Promise<{
-  values: Array<{
-    recordId: string
-    fieldRef: FieldReference
-    value: StoredFieldValue
-    aiStatus?: AiStatus | null
-    aiMetadata?: AiValueMetadata | null
-    /** Contributing data-connector sync state (per-cell), null when unbound. */
-    sync?: CellSyncInfo | null
-  }>
-}>
+/** One `fieldValue.batchGet` request: the server answers the full cross product. */
+interface FetchChunk {
+  recordIds: RecordId[]
+  fieldReferences: FieldReference[]
+}
+
+type FetchFn = (params: FetchChunk) => Promise<{ values: FetchedFieldValue[] }>
+
+/** A 4xx is a considered answer, except 408 and 429. */
+function isRetryable(error: unknown): boolean {
+  const status = errorStatus(error)
+  return !status || status < 400 || status >= 500 || status === 408 || status === 429
+}
 
 /**
  * Entry in the pending fetch queue.
@@ -65,6 +66,9 @@ class FieldValueFetchQueue {
   private fetchFn: FetchFn | null = null
   private debounceMs = DEFAULT_DEBOUNCE_MS
   private generation = 0
+  /** Keys queued since the last microtask that still need a fetching marker. */
+  private unmarkedKeys = new Set<FieldValueKey>()
+  private markScheduled = false
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -104,7 +108,34 @@ class FieldValueFetchQueue {
       this.timeoutId = null
     }
     this.pendingByKey.clear()
+    this.unmarkedKeys.clear()
     this.generation++
+  }
+
+  /** Bumped by every `reset()`; a response requested under an older one must be discarded. */
+  getGeneration(): number {
+    return this.generation
+  }
+
+  /** Mark queued keys as fetching in a microtask: one store update per commit, before paint. */
+  private scheduleMark(key: FieldValueKey) {
+    this.unmarkedKeys.add(key)
+    if (this.markScheduled) return
+    this.markScheduled = true
+    queueMicrotask(() => {
+      this.markScheduled = false
+      this.markQueued()
+    })
+  }
+
+  private markQueued() {
+    if (this.unmarkedKeys.size === 0) return
+    const store = useFieldValueStore.getState()
+    const keys = [...this.unmarkedKeys].filter(
+      (key) => this.pendingByKey.has(key) && !(key in store.values)
+    )
+    this.unmarkedKeys.clear()
+    if (keys.length > 0) store.markFetching(keys)
   }
 
   /**
@@ -158,9 +189,7 @@ class FieldValueFetchQueue {
 
     this.pendingByKey.set(key, { recordId, fieldRef: normalizedRef, key })
 
-    // Mark as fetching immediately - this triggers skeleton in cells
-    store.markFetching([key])
-
+    this.scheduleMark(key)
     this.scheduleFlush()
     return true
   }
@@ -289,6 +318,7 @@ class FieldValueFetchQueue {
    * existed are re-keyed here — BOTH halves — in one pass.
    */
   private async flush() {
+    this.markQueued()
     if (!this.fetchFn || this.pendingByKey.size === 0) return
 
     const store = useFieldValueStore.getState()
@@ -394,115 +424,56 @@ class FieldValueFetchQueue {
     { silent = false }: { silent?: boolean } = {}
   ) {
     const generation = this.generation
-    const keys = entriesToFetch.map((e) => e.key)
+    const requestedKeys = new Set(entriesToFetch.map((e) => e.key))
     const batchId = generateId('batch')
 
-    // Mark as loading
-    if (!silent) useFieldValueStore.getState().startLoading(batchId, keys)
+    if (!silent) useFieldValueStore.getState().startLoading(batchId, [...requestedKeys])
 
-    // Group by unique recordIds and fieldRefs (stable keys, no JSON round-trip)
     const recordIds = [...new Set(entriesToFetch.map((e) => e.recordId))]
-    const fieldRefsByKey = new Map<string, FieldReference>()
-    for (const entry of entriesToFetch) {
-      // entry.fieldRef is always normalized at enqueue — key it directly
-      const refKey = fieldRefToKey(entry.fieldRef)
-      if (!fieldRefsByKey.has(refKey)) fieldRefsByKey.set(refKey, entry.fieldRef)
-    }
-    const fieldRefs = [...fieldRefsByKey.values()]
+    const fieldRefs = [
+      ...new Map(entriesToFetch.map((e) => [fieldRefToKey(e.fieldRef), e.fieldRef])).values(),
+    ]
+    const refChunks = this.chunkArray(fieldRefs, MAX_FIELD_REFS)
+    let chunks: FetchChunk[] = this.chunkArray(recordIds, BATCH_SIZE).flatMap((chunkRecordIds) =>
+      refChunks.map((fieldReferences) => ({ recordIds: chunkRecordIds, fieldReferences }))
+    )
 
     try {
-      // Chunk recordIds to avoid API limits
-      const chunks = this.chunkArray(recordIds, BATCH_SIZE)
+      for (let attempt = 0; chunks.length > 0; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt - 1]))
+          if (generation !== this.generation) return
+        }
 
-      const results = await Promise.allSettled(
-        chunks.map((chunkRecordIds) =>
-          this.fetchFn!({
-            recordIds: chunkRecordIds,
-            fieldReferences: fieldRefs,
-          })
-        )
-      )
+        const results = await Promise.allSettled(chunks.map(async (chunk) => this.fetchFn!(chunk)))
+        // Org switched while in flight: the new org's stores must not receive this answer.
+        if (generation !== this.generation) return
 
-      // Org switched while in flight — discard entirely; the new org's stores
-      // must never receive this generation's values or markers.
-      if (generation !== this.generation) return
+        const answers: FetchedFieldValue[] = []
+        const answered = new Set<FieldValueKey>()
+        const failedKeys: FieldValueKey[] = []
+        const retry: FetchChunk[] = []
 
-      // Build entries map from results
-      const entriesMap = new Map<FieldValueKey, StoredFieldValue>()
-      const aiEntries: Array<{
-        key: FieldValueKey
-        aiStatus: AiStatus
-        aiMetadata: AiValueMetadata | null
-      }> = []
-      // Contributing data-connector sync states to rehydrate (mirrors aiEntries).
-      const syncByKey = new Map<FieldValueKey, CellSyncInfo>()
-      // Records whose chunk came back. A failed chunk says nothing about its values.
-      const answeredRecordIds = new Set<RecordId>()
-      results.forEach((result, i) => {
-        if (result.status === 'fulfilled') {
-          for (const recordId of chunks[i]!) answeredRecordIds.add(recordId)
-          for (const v of result.value.values) {
-            const key = buildFieldValueKey(v.recordId as RecordId, v.fieldRef)
-            entriesMap.set(key, v.value)
-            if (v.aiStatus != null) {
-              aiEntries.push({ key, aiStatus: v.aiStatus, aiMetadata: v.aiMetadata ?? null })
-            }
-            if (v.sync != null) {
-              syncByKey.set(key, v.sync)
-            }
+        results.forEach((result, i) => {
+          const chunk = chunks[i]!
+          if (result.status === 'fulfilled') {
+            for (const value of result.value.values) answers.push(value)
+            for (const key of this.chunkKeys(chunk)) answered.add(key)
+            return
           }
-        } else {
           console.warn('[FieldValueFetchQueue] Chunk fetch failed:', result.reason)
-        }
-      })
+          // A catch-up refresh has values on screen already, so it neither retries nor marks.
+          if (silent) return
+          if (attempt < RETRY_DELAYS_MS.length && isRetryable(result.reason)) retry.push(chunk)
+          else failedKeys.push(...this.chunkKeys(chunk).filter((key) => requestedKeys.has(key)))
+        })
 
-      // Compute all requested combinations (server evaluates the cross
-      // product, so null-backfill must cover it too)
-      const allRequestedCombinations = new Set<FieldValueKey>()
-      const answeredCombinations = new Set<FieldValueKey>()
-      for (const recordId of recordIds) {
-        const answered = answeredRecordIds.has(recordId)
-        for (const fieldRef of fieldRefs) {
-          const key = buildFieldValueKey(recordId, fieldRef)
-          allRequestedCombinations.add(key)
-          if (answered) answeredCombinations.add(key)
-        }
-      }
-
-      // Merge results, preserving existing values
-      const { values: currentValues } = useFieldValueStore.getState()
-      const entries: Array<{ key: FieldValueKey; value: StoredFieldValue }> = []
-      for (const key of allRequestedCombinations) {
-        const apiValue = entriesMap.get(key)
-        if (apiValue !== undefined) {
-          entries.push({ key, value: apiValue })
-        } else if (
-          silent
-            ? answeredCombinations.has(key)
-            : !(key in currentValues) || currentValues[key] === undefined
-        ) {
-          // Silent (catch-up) mode nulls a key the server answered for with no
-          // value — the missed clear — and keeps a key whose chunk failed.
-          entries.push({ key, value: null })
-        }
-      }
-
-      useFieldValueStore.getState().setValues(entries)
-
-      // Rehydrate AI markers so sparkle badges survive refresh.
-      const setAiState = useFieldValueStore.getState().setAiState
-      for (const entry of aiEntries) {
-        setAiState(entry.key, entry.aiStatus, entry.aiMetadata)
-      }
-
-      // Rehydrate contributing data-connector sync states so the cell badge
-      // survives refresh. The response is AUTHORITATIVE over the whole requested
-      // cross product — the server emits `sync` even for cells with no stored
-      // row — so a combination it stayed silent on clears its badge rather than
-      // keeping a state the last sync run has since ended.
-      const setManagedState = useFieldValueStore.getState().setManagedState
-      for (const key of answeredCombinations) {
-        setManagedState(key, syncByKey.get(key) ?? null)
+        useFieldValueStore.getState().applyFetched({
+          ...buildFetchedBatch(answers, answered, silent ? 'refresh' : 'fetch'),
+          failedKeys,
+          finishedBatchId: retry.length === 0 ? batchId : undefined,
+        })
+        chunks = retry
       }
     } catch (error) {
       console.error('[FieldValueFetchQueue] Fetch failed:', error)
@@ -511,6 +482,12 @@ class FieldValueFetchQueue {
         useFieldValueStore.getState().finishLoading(batchId)
       }
     }
+  }
+
+  private chunkKeys({ recordIds, fieldReferences }: FetchChunk): FieldValueKey[] {
+    return recordIds.flatMap((recordId) =>
+      fieldReferences.map((fieldRef) => buildFieldValueKey(recordId, fieldRef))
+    )
   }
 
   /**

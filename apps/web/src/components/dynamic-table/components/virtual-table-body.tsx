@@ -212,10 +212,6 @@ export function VirtualTableBody<TData>({
     // visible window (~30). The shadow scroll-listener below already treats
     // scrollContainerRef as the scroller.
     getScrollElement: () => scrollContainerRef.current,
-    measureElement:
-      typeof window !== 'undefined' && navigator.userAgent.indexOf('Firefox') === -1
-        ? (element) => element?.getBoundingClientRect().height
-        : undefined,
     overscan: 10,
   })
 
@@ -266,7 +262,6 @@ export function VirtualTableBody<TData>({
                   lastRowIndex={item.lastRowIndex}
                   grouping={grouping}
                   virtualRow={virtualRow}
-                  rowVirtualizer={rowVirtualizer}
                 />
               )
             }
@@ -277,7 +272,6 @@ export function VirtualTableBody<TData>({
                 groupKey={item.key}
                 grouping={grouping}
                 virtualRow={virtualRow}
-                rowVirtualizer={rowVirtualizer}
               />
             )
           }
@@ -295,7 +289,6 @@ export function VirtualTableBody<TData>({
                 key={row.id}
                 row={row}
                 virtualRow={virtualRow}
-                rowVirtualizer={rowVirtualizer}
                 onRowClick={handleRowClick}
                 rowClassName={rowClassName}
                 isLastClicked={isLastClicked}
@@ -315,7 +308,6 @@ export function VirtualTableBody<TData>({
               key={row.id}
               row={row}
               virtualRow={virtualRow}
-              rowVirtualizer={rowVirtualizer}
               onRowClick={handleRowClick}
               rowClassName={rowClassName}
               isLastClicked={isLastClicked}

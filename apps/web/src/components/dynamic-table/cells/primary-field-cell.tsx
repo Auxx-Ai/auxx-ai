@@ -14,10 +14,11 @@ import { memo, type ReactNode, useMemo } from 'react'
 import { ConnectorSourceBadge } from '~/components/fields/connector-source-badge'
 import { toRecordId, useRecord, useResource } from '~/components/resources'
 import { useField } from '~/components/resources/hooks/use-field'
-import { useFieldValue } from '~/components/resources/hooks/use-field-values'
+import { useFieldCellState } from '~/components/resources/hooks/use-field-values'
 import { computedFieldRegistry } from '~/components/resources/store/computed-field-registry'
 import { useFieldValueStore } from '~/components/resources/store/field-value-store'
 import { RecordIcon } from '~/components/resources/ui/record-icon'
+import { FailedCell } from '../components/failed-cell'
 import { PrimaryCell } from './primary-cell'
 
 /**
@@ -44,7 +45,7 @@ interface PrimaryFieldCellProps {
 
 /**
  * Primary field cell that subscribes directly to the Zustand store.
- * Uses useFieldValue for reactive value updates, ensuring the cell
+ * Uses useFieldCellState for reactive value updates, ensuring the cell
  * re-renders when values are fetched or updated.
  *
  * This component wraps PrimaryCell with store subscription logic,
@@ -68,7 +69,7 @@ export const PrimaryFieldCell = memo(function PrimaryFieldCell({
 
   // Direct store subscription - triggers re-render when value changes
   // autoFetch ensures isLoading=true on first render (queues synchronously)
-  const { value, isLoading } = useFieldValue(recordId, fieldId, { autoFetch: true })
+  const { value, isLoading, isFailed } = useFieldCellState(recordId, fieldId, { autoFetch: true })
 
   // Computed primary fields (e.g. NAME = firstName + lastName) never mark their own key as
   // fetching — the fetch queue decomposes them into source fields, so this cell's
@@ -125,6 +126,8 @@ export const PrimaryFieldCell = memo(function PrimaryFieldCell({
       </div>
     )
   }
+
+  if (isFailed && !isResolving) return <FailedCell recordId={recordId} fieldRef={fieldId} />
 
   return (
     <PrimaryCell

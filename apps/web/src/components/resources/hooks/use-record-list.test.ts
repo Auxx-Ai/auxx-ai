@@ -40,6 +40,10 @@ const h = vi.hoisted(() => ({
     | { groups: Array<{ key: string | null; count: number; aggregates: object }> }
     | undefined,
   summaryInvalidate: vi.fn(),
+  /** Inputs whose pages an optimistic write touched. */
+  writtenInputs: [] as Array<Record<string, unknown>>,
+  /** Pages `getInfiniteData` finds, by serialized input. */
+  pagesByInput: new Map<string, unknown>(),
 }))
 
 vi.mock('~/trpc/react', () => ({
@@ -66,9 +70,11 @@ vi.mock('~/trpc/react', () => ({
     useUtils: () => ({
       record: {
         listFiltered: {
-          setInfiniteData: (_input: unknown, updater: (prev: typeof h.cache) => typeof h.cache) => {
+          setInfiniteData: (input: unknown, updater: (prev: typeof h.cache) => typeof h.cache) => {
+            h.writtenInputs.push(input as Record<string, unknown>)
             h.cache = updater(h.cache)
           },
+          getInfiniteData: (input: unknown) => h.pagesByInput.get(JSON.stringify(input)),
         },
         groupSummary: {
           setQueriesData: (
@@ -85,6 +91,9 @@ vi.mock('~/trpc/react', () => ({
   },
 }))
 
+import type { FieldReference, FieldValueKey } from '@auxx/types/field'
+import { fieldValueFetchQueue } from '../store/field-value-fetch-queue'
+import { useFieldValueStore } from '../store/field-value-store'
 import { createListKey, EMPTY_FILTERS, EMPTY_SORTING, useRecordStore } from '../store/record-store'
 import { useRecordList } from './use-record-list'
 
@@ -119,6 +128,8 @@ beforeEach(() => {
   h.lastInput = undefined
   h.summary = undefined
   h.summaryInvalidate.mockClear()
+  h.writtenInputs = []
+  h.pagesByInput.clear()
   useRecordStore.setState({
     records: {},
     lists: {},
@@ -508,5 +519,164 @@ describe('grouping', () => {
     const { result } = renderGrouped()
     act(() => result.current.refresh())
     expect(h.summaryInvalidate).toHaveBeenCalledWith({ entityDefinitionId: DEF })
+  })
+})
+
+describe('record subscription', () => {
+  it('ignores records that are not in the list', () => {
+    const meta = (id: string) => ({ id, createdAt: '', updatedAt: '' })
+    useRecordStore.getState().setRecords(DEF, [meta('a')])
+    h.data = pages(page(['a', 'b'], { total: 2 }))
+    h.dataUpdatedAt = NOW
+
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders++
+      return useRecordList({ entityDefinitionId: DEF })
+    })
+    expect(result.current.isLoadingRecords).toBe(true)
+    const settled = renders
+    const { records } = result.current
+
+    act(() => {
+      useRecordStore.getState().requestRecord('other_def:x')
+      useRecordStore.getState().requestRecord(`${DEF}:elsewhere`)
+      useRecordStore.getState().setRecords(DEF, [meta('elsewhere')])
+      useRecordStore.getState().setNotFound(['other_def:x'])
+    })
+    expect(renders).toBe(settled)
+    expect(result.current.records).toBe(records)
+
+    act(() => useRecordStore.getState().setRecords(DEF, [meta('b')]))
+    expect(result.current.records.map((record) => record.id)).toEqual(['a', 'b'])
+    expect(result.current.isLoadingRecords).toBe(false)
+  })
+})
+
+describe('hydrated pages', () => {
+  const NAME = `${DEF}:name` as FieldReference
+  const QTY = `${DEF}:qty` as FieldReference
+  const keyOf = (id: string, ref: FieldReference) => `${DEF}:${id}:${ref}` as FieldValueKey
+
+  function hydratedPage(ids: string[], recordIds = ids) {
+    return {
+      ...page(ids, { total: ids.length }),
+      records: Object.fromEntries(
+        recordIds.map((id) => [
+          `${DEF}:${id}`,
+          {
+            id,
+            recordId: `${DEF}:${id}`,
+            displayName: id,
+            data: {},
+            createdAt: new Date(NOW),
+            updatedAt: new Date(NOW),
+            _access: 'edit',
+          },
+        ])
+      ),
+      fieldValues: recordIds.map((id) => ({
+        recordId: `${DEF}:${id}`,
+        fieldRef: NAME,
+        value: `name-${id}`,
+      })),
+    }
+  }
+
+  // Each test needs its own list: the frozen refs outlive a mount on purpose.
+  let search = 0
+  function renderHydrated(refs: FieldReference[] = [NAME, QTY]) {
+    const q = `q${search}`
+    return renderHook(
+      ({ hydrateFieldRefs }) =>
+        useRecordList({ entityDefinitionId: DEF, search: q, hydrateFieldRefs }),
+      { initialProps: { hydrateFieldRefs: refs } }
+    )
+  }
+
+  beforeEach(() => {
+    search++
+    fieldValueFetchQueue.reset()
+    useFieldValueStore.getState().clearAll()
+  })
+
+  it('fills records and values, so nothing is requested or queued', () => {
+    h.data = pages(hydratedPage(['a', 'b']))
+    h.dataUpdatedAt = NOW
+    const { result } = renderHydrated()
+
+    expect(result.current.records.map((record) => record._access)).toEqual(['edit', 'edit'])
+    expect(useRecordStore.getState().pendingFetchIds.size).toBe(0)
+    const { values } = useFieldValueStore.getState()
+    expect(values[keyOf('a', NAME)]).toBe('name-a')
+    expect(values[keyOf('a', QTY)]).toBeNull()
+
+    const requests = ['a', 'b'].flatMap((id) =>
+      [NAME, QTY].map((fieldRef) => ({ recordId: `${DEF}:${id}` as const, fieldRef }))
+    )
+    expect(fieldValueFetchQueue.queueFetchBatch(requests)).toEqual([])
+  })
+
+  it('requests a record the server left out, without nulling its values', () => {
+    h.data = pages(hydratedPage(['a', 'b'], ['a']))
+    h.dataUpdatedAt = NOW
+    renderHydrated()
+    expect([...useRecordStore.getState().pendingFetchIds]).toEqual([`${DEF}:b`])
+    expect(keyOf('b', NAME) in useFieldValueStore.getState().values).toBe(false)
+  })
+
+  it('falls back to requesting records when the page carries no payload', () => {
+    h.data = pages(page(['a'], { total: 1 }))
+    h.dataUpdatedAt = NOW
+    renderHydrated()
+    expect(useRecordStore.getState().pendingFetchIds.size).toBe(1)
+  })
+
+  it('never replaces newer data and ingests a cached page once', () => {
+    useFieldValueStore.getState().setValues([{ key: keyOf('a', NAME), value: 'newer' }])
+    useRecordStore
+      .getState()
+      .setRecords(DEF, [{ id: 'a', displayName: 'newer', createdAt: '', updatedAt: '' }])
+    h.data = pages(hydratedPage(['a']))
+    h.dataUpdatedAt = NOW
+    const first = renderHydrated()
+    expect(useFieldValueStore.getState().values[keyOf('a', NAME)]).toBe('newer')
+    expect(first.result.current.records[0]?.displayName).toBe('newer')
+    first.unmount()
+
+    useFieldValueStore.getState().invalidateResource(`${DEF}:a`)
+    renderHydrated()
+    expect(keyOf('a', NAME) in useFieldValueStore.getState().values).toBe(false)
+  })
+
+  it('discards a page that lands after an org reset', () => {
+    const { rerender } = renderHydrated()
+    fieldValueFetchQueue.reset()
+    h.data = pages(hydratedPage(['a']))
+    h.dataUpdatedAt = NOW
+    rerender({ hydrateFieldRefs: [NAME, QTY] })
+    expect(useRecordStore.getState().records[DEF]).toBeUndefined()
+    expect(useFieldValueStore.getState().values).toEqual({})
+  })
+
+  it('keeps the query input when a column is toggled, also across a remount', () => {
+    const { rerender, unmount } = renderHydrated([NAME])
+    const input = h.lastInput
+    expect(input?.hydrate).toEqual({ fieldReferences: [NAME] })
+    rerender({ hydrateFieldRefs: [NAME, QTY] })
+    expect(h.lastInput).toBe(input)
+    unmount()
+
+    h.pagesByInput.set(JSON.stringify(input), pages(page(['a'])))
+    renderHydrated([NAME, QTY])
+    expect(h.lastInput).toEqual(input)
+  })
+
+  it('writes optimistic membership to the plain and the hydrated query', () => {
+    h.cache = pages(page(['a'], { total: 1 }))
+    const { result } = renderHydrated([NAME])
+    act(() => result.current.appendCreated('b'))
+    expect(h.writtenInputs.map((input) => 'hydrate' in input)).toEqual([false, true])
+    expect(h.cache?.pages[0]?.ids).toEqual(['a', 'b'])
   })
 })
