@@ -166,8 +166,7 @@ export const singlePlatformGroups: PlatformGroup[] = platformGroups.filter(
   (group) => group.links.length === 1
 )
 
-/** The products column of Solutions: Auxx Builder is one product of three apps (Builder, PDF,
- * Estimator) on one page, `/builder`; PDF and Estimator link to their sections there. */
+/** The products column of Solutions: Auxx Builder and the pages of its PDF and Estimator apps. */
 export const productLinks: FeatureLink[] = [
   {
     href: '/builder',
@@ -176,13 +175,13 @@ export const productLinks: FeatureLink[] = [
     icon: <TapeMark app='builder' className='size-5' />,
   },
   {
-    href: '/builder#pdf',
+    href: '/builder/pdf',
     name: 'Auxx PDF',
     description: 'Mark up and measure',
     icon: <TapeMark app='pdf' className='size-5' />,
   },
   {
-    href: '/builder#estimator',
+    href: '/builder/estimator',
     name: 'Auxx Estimator',
     description: 'Price the job',
     icon: <TapeMark app='estimator' className='size-5' />,

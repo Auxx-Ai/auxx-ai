@@ -1,60 +1,114 @@
 // apps/homepage/src/app/builder/page.tsx
 
-import type { Metadata } from 'next'
-import { Yellowtail } from 'next/font/google'
-import { cn } from '~/lib/utils'
-import FooterSection from '../_components/main/footer-section'
-import Header from '../_components/main/header'
-import { BreadcrumbJsonLd } from '../_components/seo/breadcrumb-json-ld'
+import Link from 'next/link'
+import { Button } from '~/components/ui/button'
 import IndustryFaq from '../industries/_components/industry-faq'
-import AppSection from './_components/app-section'
+import { AppOverview } from './_components/app-overview'
 import BuilderCta from './_components/builder-cta'
-import BuilderHero from './_components/builder-hero'
-import FeatureGrid from './_components/feature-grid'
-import ThreeApps from './_components/three-apps'
+import { BuilderPage, builderMetadata } from './_components/builder-page'
+import { FilmShelf } from './_components/film-shelf'
+import { FormatSection } from './_components/format-list'
+import { WallHero } from './_components/hero-wall'
+import { FeatureGrid } from './_components/icon-grid'
+import { Section, SectionHead } from './_components/section'
+import TradeRoutes from './_components/trade-routes'
+import { VideoClip } from './_components/video-clip'
 import Workflow from './_components/workflow'
-import { APPS, FAQS } from './_data/content'
+import { FAQS } from './_data/content'
+import { HUB_FEATURES, HUB_FORMATS, WALL_ICONS } from './_data/hub'
+import { FILMS } from './_data/library'
+import { ESTIMATE_FILM } from './estimator/_data'
+import { TAKEOFF_FILM } from './pdf/takeoff/_data'
+import { STEEL_AUTO, STEEL_FILM } from './structure/_data'
 
-/** The hand script for "builder" after the header's wordmark, loaded on this page only. */
-const yellowtail = Yellowtail({
-  weight: '400',
-  subsets: ['latin'],
-  display: 'swap',
-  variable: '--font-script',
-})
+export const metadata = builderMetadata(
+  '/builder',
+  'Auxx Builder: design, PDF takeoff and estimating in one',
+  'Model buildings, mark up and measure PDF drawings, and turn the quantities into estimates. Three free apps for contractors, detailers and estimators, in your browser.'
+)
 
-const title = 'Auxx Builder: design, PDF takeoff and estimating in one'
-const description =
-  'Design buildings in 3D, mark up and measure PDF drawings, and turn the quantities into estimates and quotes. Three free apps that work as one, in your browser.'
+const picture = (src: string, className = 'object-cover') => (
+  <img src={src} alt='' className={`size-full ${className}`} />
+)
 
-export const metadata: Metadata = {
-  alternates: { canonical: '/builder' },
-  title,
-  description,
-  openGraph: { title, description, url: '/builder' },
-}
-
-export default function BuilderPage() {
+export default function BuilderHubPage() {
   return (
-    <div
-      id='root'
-      className={cn('relative h-screen overflow-y-auto bg-background', yellowtail.variable)}>
-      <BreadcrumbJsonLd
-        items={[{ name: 'Home', href: 'https://auxx.ai' }, { name: 'Auxx Builder' }]}
+    <BuilderPage>
+      <WallHero
+        eyebrow='Auxx Builder'
+        title='Model it. Measure it. Price it.'
+        lead='Three free apps for contractors, detailers and estimators. They open in your browser and hand their work to each other.'
+        icons={WALL_ICONS}
+        features={[
+          {
+            title: 'Builder',
+            href: '/builder/modeling',
+            app: 'builder',
+            icon: 'iso-view',
+            picture: picture(STEEL_FILM.loop.poster),
+          },
+          {
+            title: 'PDF',
+            href: '/builder/pdf',
+            app: 'pdf',
+            icon: 'doc-pdf',
+            picture: picture('/images/builder/pdf-crop-markup.webp'),
+          },
+          {
+            title: 'Estimator',
+            href: '/builder/estimator',
+            app: 'estimator',
+            icon: 'cost-book',
+            picture: picture(ESTIMATE_FILM.loop.poster),
+          },
+        ]}
+        secondary={{ label: 'Watch the videos', href: '/builder/videos' }}
       />
-      <Header product='builder' />
-      <main>
-        <BuilderHero />
-        <ThreeApps />
-        {APPS.map((info, index) => (
-          <AppSection key={info.app} info={info} muted={index % 2 === 0} />
-        ))}
-        <Workflow />
-        <FeatureGrid />
-        <IndustryFaq faqs={FAQS} />
-        <BuilderCta />
-      </main>
-      <FooterSection />
-    </div>
+      <TradeRoutes />
+      <AppOverview
+        app='builder'
+        muted
+        title='The whole building, down to the bolts.'
+        lead='Walls, roofs, steel, rebar, pipes and ducts live in one model. Plans, sections, schedules and sheets are drawn from it.'>
+        <VideoClip video={STEEL_AUTO} />
+      </AppOverview>
+      <AppOverview
+        app='pdf'
+        split
+        title='Every drawing you were sent.'
+        lead='Mark it up, measure it, compare it with the last issue and take off the quantities.'>
+        <VideoClip video={TAKEOFF_FILM.loop} app='pdf' />
+      </AppOverview>
+      <AppOverview
+        app='estimator'
+        split
+        muted
+        title='A price you can trace.'
+        lead='Lines take their quantities from the drawing or the model and their costs from your own book.'>
+        <VideoClip video={ESTIMATE_FILM.loop} app='estimator' />
+      </AppOverview>
+      <Workflow />
+      <Section id='videos'>
+        <div className='mb-12 flex flex-wrap items-end justify-between gap-6'>
+          <SectionHead title='Watch it work.' lead='Pick a tape and skip to the part you need.' />
+          <Button asChild variant='outline'>
+            <Link href='/builder/videos'>All videos</Link>
+          </Button>
+        </div>
+        <FilmShelf films={FILMS.slice(0, 3)} />
+      </Section>
+      <Section id='more' muted>
+        <SectionHead title='Also in the box.' className='mb-12' />
+        <FeatureGrid columns={4} features={HUB_FEATURES} />
+      </Section>
+      <FormatSection
+        id='files'
+        title='Works with the files you get.'
+        lead='And writes the ones they ask for.'
+        rows={HUB_FORMATS}
+      />
+      <IndustryFaq faqs={FAQS} />
+      <BuilderCta />
+    </BuilderPage>
   )
 }

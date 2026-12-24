@@ -3,6 +3,7 @@
 import { getHomepageUrl } from '@auxx/config/client'
 import type { MetadataRoute } from 'next'
 import { getAllCategories, getAllPosts } from '~/lib/blog'
+import { BUILDER_PAGE_HREFS } from './builder/_data/nav'
 import { VERTICALS } from './industries/_data/verticals'
 
 // Re-render hourly so future-dated posts appear on their release date.
@@ -170,6 +171,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'monthly',
       priority: 0.8,
     },
+    ...BUILDER_PAGE_HREFS.map((href) => ({
+      url: `${baseUrl}${href}`,
+      lastModified: new Date(),
+      changeFrequency: 'monthly' as const,
+      priority: 0.7,
+    })),
     {
       url: `${baseUrl}/solutions/customer-support-teams`,
       lastModified: new Date(),
