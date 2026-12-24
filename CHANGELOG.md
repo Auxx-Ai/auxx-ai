@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.245](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.244...auxx-v0.1.245) (2026-12-24)
+
+
+### Features
+
+* **homepage:** give auxx builder its own pages, menu and video library ([#2479](https://github.com/Auxx-Ai/auxx-ai/issues/2479)) ([c583da5](https://github.com/Auxx-Ai/auxx-ai/commit/c583da5c33f3a67231c176224db2cb3cc0b22a7c))
+
+
+### Performance Improvements
+
+* **records:** load a table page in one request and stop whole-table re-renders ([#2477](https://github.com/Auxx-Ai/auxx-ai/issues/2477)) ([46eaa62](https://github.com/Auxx-Ai/auxx-ai/commit/46eaa620047c318ea00d5ed83f4bc1b7e098545e))
+
 ## [0.1.244](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.243...auxx-v0.1.244) (2026-12-19)
 
 
