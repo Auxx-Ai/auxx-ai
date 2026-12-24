@@ -21,6 +21,7 @@ import {
 } from '~/components/ui/navigation-menu'
 import { useConfig } from '~/lib/config-context'
 import { cn } from '~/lib/utils'
+import { BuilderMobileNav, BuilderNavMenu } from './builder-nav'
 import {
   BUILDER_APP_URL,
   getResourceLinks,
@@ -34,8 +35,8 @@ import {
 } from './header-links'
 
 /**
- * The site header. On a product's page (`product`), "builder" follows the wordmark in the hand
- * script and the buttons open that product.
+ * The site header. On a product's pages (`product`), "builder" follows the wordmark in the hand
+ * script, and the menu and buttons are that product's own.
  */
 export default function Header({ product }: { product?: 'builder' } = {}) {
   const { urls } = useConfig()
@@ -98,17 +99,17 @@ export default function Header({ product }: { product?: 'builder' } = {}) {
           )}>
           <div className='relative flex flex-wrap items-center justify-between lg:py-3'>
             <div className='max-lg:in-data-[state=active]:border-b flex items-center justify-between gap-8 max-lg:h-14 max-lg:w-full'>
-              <Link
-                href='/'
-                aria-label='home'
-                className='lg:in-data-scrolled:px-2 h-fit transition-all duration-500'>
-                <div className='flex flex-row gap-1.5'>
+              <div className='lg:in-data-scrolled:px-2 flex h-fit flex-row gap-1.5 transition-all duration-500'>
+                <Link href='/' aria-label='home' className='flex flex-row gap-1.5'>
                   <Logo className='h-7' />
                   <span className='font-bold text-xl'>auxx.Ai</span>
-                  {product === 'builder' && <ProductScript>builder</ProductScript>}
-                </div>
-                {/* <Stripe className="h-7 w-14" /> */}
-              </Link>
+                </Link>
+                {product === 'builder' && (
+                  <Link href='/builder' aria-label='Auxx Builder'>
+                    <ProductScript>builder</ProductScript>
+                  </Link>
+                )}
+              </div>
 
               <button
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
@@ -120,17 +121,19 @@ export default function Header({ product }: { product?: 'builder' } = {}) {
             </div>
 
             <div className='absolute inset-0 m-auto size-fit max-lg:hidden'>
-              <NavMenu docsUrl={urls.docs} />
+              {product === 'builder' ? <BuilderNavMenu /> : <NavMenu docsUrl={urls.docs} />}
             </div>
-            {isMobileMenuOpen && (
-              <MobileMenu
-                closeMenu={() => setIsMobileMenuOpen(false)}
-                signupUrl={urls.signup}
-                demoUrl={urls.demo}
-                docsUrl={urls.docs}
-                product={product}
-              />
-            )}
+            {isMobileMenuOpen &&
+              (product === 'builder' ? (
+                <BuilderMobileNav closeMenu={() => setIsMobileMenuOpen(false)} />
+              ) : (
+                <MobileMenu
+                  closeMenu={() => setIsMobileMenuOpen(false)}
+                  signupUrl={urls.signup}
+                  demoUrl={urls.demo}
+                  docsUrl={urls.docs}
+                />
+              ))}
 
             <div className='max-lg:in-data-[state=active]:mt-6 max-lg:hidden max-lg:in-data-[state=active]:flex w-full flex-wrap items-center justify-end space-y-8 md:flex-nowrap lg:m-0 lg:flex lg:w-fit lg:gap-6 lg:space-y-0'>
               {product === 'builder' ? (
@@ -173,13 +176,11 @@ const MobileMenu = ({
   signupUrl,
   demoUrl,
   docsUrl,
-  product,
 }: {
   closeMenu: () => void
   signupUrl: string
   demoUrl: string
   docsUrl: string
-  product?: 'builder'
 }) => {
   const mobileLinks: MobileLink[] = [
     {
@@ -206,13 +207,8 @@ const MobileMenu = ({
     { name: 'Solutions', href: '/solutions/shopify-stores' },
     { name: 'Pricing', href: '/pricing' },
     // { name: 'Company', href: '/company' },
-    // The product's own button follows the list; the auxx.ai sign-up links stay off its page.
-    ...(product === 'builder'
-      ? []
-      : [
-          { name: 'Try Demo', href: demoUrl },
-          { name: 'Get Started', href: signupUrl },
-        ]),
+    { name: 'Try Demo', href: demoUrl },
+    { name: 'Get Started', href: signupUrl },
   ]
 
   return (
