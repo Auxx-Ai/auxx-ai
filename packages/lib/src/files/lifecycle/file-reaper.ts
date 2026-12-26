@@ -1,9 +1,9 @@
 // packages/lib/src/files/lifecycle/file-reaper.ts
 
 /**
- * The three whole-database sweeps behind the scheduled file-cleanup jobs:
- * expired unattached `FolderFile`s, `FolderFile`s past their soft-delete
- * retention, and `StorageLocation` rows marked for deletion.
+ * The two whole-database sweeps behind the scheduled file-cleanup jobs:
+ * `FolderFile`s past their soft-delete retention, and `StorageLocation` rows
+ * marked for deletion. An unattached `FolderFile` is a library file, not an orphan.
  *
  * This replaces `lifecycle/cleanup-service.ts`, which was named for the wrong
  * thing (a second, stub `files/cleanup/cleanup-service.ts` sat next to it) and
@@ -55,7 +55,7 @@
 import type { Database } from '@auxx/database'
 import { schema } from '@auxx/database'
 import { createScopedLogger } from '@auxx/logger'
-import { and, asc, eq, isNotNull, isNull, lt, type SQL, sql } from 'drizzle-orm'
+import { and, asc, eq, isNotNull, isNull, lt, type SQL } from 'drizzle-orm'
 import type { Result } from 'neverthrow'
 import type { AuxxError } from '../../errors'
 import type { ProviderId } from '../adapters/base-adapter'
@@ -145,48 +145,6 @@ function emptyResult(): ReapResult {
 }
 
 // ============= Sweeps =============
-
-/**
- * Hard-delete unattached `FolderFile`s older than `maxAgeHours`.
- *
- * "Unattached" is an anti-join against `Attachment.fileId`: a file nothing
- * points at, left behind by an upload whose entity was never saved. Soft-deleted
- * rows are excluded — those belong to
- * {@link reapSoftDeletedFolderFiles}, which has its own retention window.
- *
- * @param db Pool. This sweep is cross-organization by default.
- * @param deps Storage and clock.
- * @param options `maxAgeHours` defaults to 24.
- */
-export async function reapExpiredFolderFiles(
-  db: Database,
-  deps: FileReaperDeps,
-  options: ReapOptions & { maxAgeHours?: number } = {}
-): Promise<Result<ReapResult, AuxxError>> {
-  const { maxAgeHours = 24, batchSize = 100, dryRun = false, organizationId } = options
-
-  return guard(
-    async () => {
-      const cutoff = new Date(deps.now().getTime() - maxAgeHours * 60 * 60 * 1000)
-
-      const rows = await selectFolderFiles(
-        db,
-        and(
-          isNull(schema.FolderFile.deletedAt),
-          lt(schema.FolderFile.createdAt, cutoff),
-          hasNoAttachment(),
-          orgFilter(organizationId)
-        ),
-        asc(schema.FolderFile.createdAt),
-        batchSize
-      )
-
-      return removeFolderFiles(db, deps, rows, dryRun)
-    },
-    'Failed to sweep expired files',
-    { organizationId, maxAgeHours, batchSize, dryRun }
-  )
-}
 
 /**
  * Hard-delete `FolderFile`s soft-deleted longer than `retentionDays` ago.
@@ -360,21 +318,7 @@ function orgFilter(organizationId?: string): SQL | undefined {
   return organizationId ? eq(schema.FolderFile.organizationId, organizationId) : undefined
 }
 
-/**
- * "No `Attachment` row points at this file."
- *
- * The table name is a string literal on purpose: a Drizzle table reference
- * interpolated into `sql` binds as a *parameter*, not a relation, so
- * `FROM ${schema.Attachment}` silently produces nonsense. Column references
- * interpolate correctly and are used.
- */
-function hasNoAttachment(): SQL {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM "Attachment" att WHERE att."fileId" = ${schema.FolderFile.id}
-  )`
-}
-
-/** The one projection both `FolderFile` sweeps read, joined to its current version. */
+/** The `FolderFile` sweep projection, joined to the current version. */
 async function selectFolderFiles(
   db: Database,
   where: SQL | undefined,

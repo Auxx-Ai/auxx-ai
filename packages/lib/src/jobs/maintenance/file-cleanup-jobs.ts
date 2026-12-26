@@ -1,7 +1,7 @@
 // packages/lib/src/jobs/maintenance/file-cleanup-jobs.ts
 
 /**
- * The three scheduled file-lifecycle jobs, and the only place they touch the
+ * The scheduled file-lifecycle jobs, and the only place they touch the
  * process-wide pool.
  *
  * They used to live in `files/lifecycle/orphaned-cleanup.ts` and
@@ -28,7 +28,6 @@ import { database as db, schema } from '@auxx/database'
 import type { ProviderId } from '../../files/adapters/base-adapter'
 import type { FileReaperDeps, ReapResult } from '../../files/lifecycle/file-reaper'
 import {
-  reapExpiredFolderFiles,
   reapMarkedStorageLocations,
   reapSoftDeletedFolderFiles,
 } from '../../files/lifecycle/file-reaper'
@@ -43,7 +42,7 @@ import type { JobContext } from '../types'
 
 const logger = createScopedLogger('file-cleanup-jobs')
 
-/** Data both `FolderFile` sweeps accept. */
+/** Data the `FolderFile` sweep accepts. */
 export interface FileCleanupJobData {
   /** Rows to consider in one run. */
   batchSize?: number
@@ -93,32 +92,6 @@ function reaperDeps(): FileReaperDeps {
       },
     },
   }
-}
-
-/**
- * Hourly: hard-delete files that were uploaded but never attached to anything.
- *
- * Unattached and older than 24 hours, `LIMIT batchSize`. The old body scanned
- * every `FolderFile` older than 24 hours **with all of its attachments** loaded
- * and filtered in JavaScript; the anti-join and the limit are now in SQL.
- */
-export async function orphanedFileCleanupJob(
-  ctx: JobContext<FileCleanupJobData>
-): Promise<FileCleanupJobResult> {
-  const { batchSize = 100, dryRun = false, organizationId } = ctx.job.data
-
-  logger.info('Starting orphaned file cleanup', { batchSize, dryRun, organizationId })
-
-  const swept = await reapExpiredFolderFiles(db, reaperDeps(), {
-    batchSize,
-    dryRun,
-    organizationId,
-  })
-  if (swept.isErr()) throw swept.error
-
-  const result = toJobResult(swept.value)
-  logger.info('Orphaned file cleanup completed', { ...result, dryRun, organizationId })
-  return result
 }
 
 /**

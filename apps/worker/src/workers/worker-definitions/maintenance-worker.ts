@@ -35,7 +35,6 @@ import {
   type OrgSeedJobData,
   oauth2TokenRefreshScannerJob,
   orphanedAppBundleCleanupJob,
-  orphanedFileCleanupJob,
   orphanedStorageObjectJob,
   outlookSubscriptionHealthJob,
   payoutSyncJob,
@@ -144,7 +143,6 @@ export const jobMappings = {
   evalRunWatchdog,
 
   // File cleanup jobs
-  orphanedFileCleanupJob,
   deletedFileCleanupJob,
   storageQuotaCheckJob,
 

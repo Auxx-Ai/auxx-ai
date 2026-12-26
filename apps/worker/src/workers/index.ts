@@ -225,6 +225,8 @@ export async function setupSchedules() {
     // Renamed to webhookRenewalScannerJob in #920 (token refresh moved to the unified
     // oauth2TokenRefreshScannerJob).
     'integrationTokenRefreshScannerJob',
+    // Deleted library files: an unattached FolderFile is not an orphan.
+    'orphanedFileCleanupJob',
   ]
   for (const id of retiredSchedulerIds) {
     await maintenanceQueue.removeJobScheduler(id).catch(() => {})
@@ -729,7 +731,7 @@ export async function setupSchedules() {
   )
 
   // Client-notifications sequence enrollment sweep — hourly, offset to :30 so it doesn't pile
-  // onto the :00 tick alongside dispatchDigestJob/orphanedFileCleanupJob/
+  // onto the :00 tick alongside dispatchDigestJob/
   // cleanupExpiredMediaAssetsJob (plans/dispatch/19-client-notifications.md §4.3, decision
   // #13). Any-run-ever dedup inside `enrollSubjectInSequence` makes re-running a no-op.
   await maintenanceQueue.upsertJobScheduler(
@@ -754,20 +756,6 @@ export async function setupSchedules() {
   )
 
   // File cleanup jobs
-
-  // Every hour - Clean up orphaned files
-  await maintenanceQueue.upsertJobScheduler(
-    'orphanedFileCleanupJob',
-    { pattern: '0 * * * *' },
-    {
-      data: { batchSize: 100, dryRun: false },
-      opts: {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 60000 },
-        priority: 10, // Low priority
-      },
-    }
-  )
 
   // Every day at 2 AM - Clean up soft-deleted files
   await maintenanceQueue.upsertJobScheduler(
