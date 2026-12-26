@@ -1411,7 +1411,7 @@
     "packages/lib/src/files/folders/__tests__/maintenance.test.ts": 8,
     "packages/lib/src/files/folders/__tests__/tree.test.ts": 113,
     "packages/lib/src/files/lifecycle/__tests__/attachment-maintenance.test.ts": 6,
-    "packages/lib/src/files/lifecycle/__tests__/file-reaper.test.ts": 18,
+    "packages/lib/src/files/lifecycle/__tests__/file-reaper.test.ts": 15,
     "packages/lib/src/files/lifecycle/__tests__/quota-cleanup.test.ts": 14,
     "packages/lib/src/files/remote-image/__tests__/enqueue.test.ts": 3,
     "packages/lib/src/files/remote-image/__tests__/fetch-record-image.test.ts": 7,
