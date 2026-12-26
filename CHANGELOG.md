@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.246](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.245...auxx-v0.1.246) (2026-12-26)
+
+
+### Bug Fixes
+
+* **files:** stop deleting library files that have no attachment ([#2480](https://github.com/Auxx-Ai/auxx-ai/issues/2480)) ([0d3be67](https://github.com/Auxx-Ai/auxx-ai/commit/0d3be67ffe3e92d8c23d8d0a0295c0f7e1480d2d))
+
 ## [0.1.245](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.244...auxx-v0.1.245) (2026-12-24)
 
 
