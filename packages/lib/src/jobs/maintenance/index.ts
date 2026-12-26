@@ -27,7 +27,6 @@ export {
   deletedFileCleanupJob,
   type FileCleanupJobData,
   type FileCleanupJobResult,
-  orphanedFileCleanupJob,
   storageQuotaCheckJob,
 } from './file-cleanup-jobs'
 export { generateThumbnailJob } from './generate-thumbnail-job'

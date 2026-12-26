@@ -200,7 +200,6 @@ export {
   deletedFileCleanupJob,
   type FileCleanupJobData,
   type FileCleanupJobResult,
-  orphanedFileCleanupJob,
   storageQuotaCheckJob,
 } from './maintenance/file-cleanup-jobs'
 export { generateThumbnailJob, generateThumbnailSchema } from './maintenance/generate-thumbnail-job'

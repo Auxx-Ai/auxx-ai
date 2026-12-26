@@ -35,12 +35,7 @@ import {
   TEST_IDS,
 } from '../../__tests__/support'
 import type { FileReaperDeps } from '../file-reaper'
-import {
-  bucketOf,
-  reapExpiredFolderFiles,
-  reapMarkedStorageLocations,
-  reapSoftDeletedFolderFiles,
-} from '../file-reaper'
+import { bucketOf, reapMarkedStorageLocations, reapSoftDeletedFolderFiles } from '../file-reaper'
 
 const TABLES = {
   Attachment: schema.Attachment,
@@ -207,36 +202,6 @@ describe('reapSoftDeletedFolderFiles', () => {
     expect(result._unsafeUnwrap()).toMatchObject({ scanned: 1, deleted: 1, storageFreed: 2048 })
     expect(calls.locations).toEqual([])
     expect(db.deletes).toEqual([])
-  })
-})
-
-describe('reapExpiredFolderFiles', () => {
-  it('measures its cutoff from the injected clock, not the wall clock', async () => {
-    const db = makeDb({ select: [[]], tables: TABLES })
-    const { deps } = makeReaperDeps()
-
-    await reapExpiredFolderFiles(db.db, deps, { maxAgeHours: 24 })
-
-    const expected = new Date(new Date(DEFAULT_TEST_INSTANT).getTime() - 24 * 60 * 60 * 1000)
-    expect(boundValues(db.wheres[0]?.predicate)).toContain(expected.toISOString())
-  })
-
-  it('puts the organization filter in the SQL when one is given', async () => {
-    const db = makeDb({ select: [[]], tables: TABLES })
-    const { deps } = makeReaperDeps()
-
-    await reapExpiredFolderFiles(db.db, deps, { organizationId: OTHER_ORG })
-
-    expect(boundValues(db.wheres[0]?.predicate)).toContain(OTHER_ORG)
-  })
-
-  it('does not scope to any organization when none is given', async () => {
-    const db = makeDb({ select: [[]], tables: TABLES })
-    const { deps } = makeReaperDeps()
-
-    await reapExpiredFolderFiles(db.db, deps)
-
-    expect(boundValues(db.wheres[0]?.predicate)).not.toContain(TEST_IDS.organizationId)
   })
 })
 

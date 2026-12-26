@@ -770,7 +770,6 @@ Scheduled in `apps/worker/src/workers/index.ts`:
 
 | Scheduler | Cron | What it does |
 | --- | --- | --- |
-| `orphanedFileCleanupJob` | hourly | `reapExpiredFolderFiles` — unattached `FolderFile`s >24 h old, `LIMIT batchSize` |
 | `deletedFileCleanupJob` | daily 02:00 | `reapSoftDeletedFolderFiles` (>30 d), then `reapMarkedStorageLocations` (>24 h), deleting the object with `metadata.bucket` |
 | `storageQuotaCheckJob` | daily 04:00 | every org, hard + soft threshold |
 | `cleanupExpiredMediaAssetsJob` | hourly | `MediaAsset.expiresAt <= now`, cross-org, **`dryRun: true`** — see below |
@@ -1193,7 +1192,7 @@ core/           @deprecated facades + image-processing (sharp) + shared types
 
 **Lifecycle**
 ```
-packages/lib/src/files/lifecycle/file-reaper.ts           the three sweeps, (db, deps, options)
+packages/lib/src/files/lifecycle/file-reaper.ts           the two sweeps, (db, deps, options)
 packages/lib/src/files/lifecycle/quota-cleanup.ts        calculateStorageUsage(ctx) + plan limits
 packages/lib/src/files/lifecycle/attachment-maintenance.ts  whole-org Attachment sweeps
 packages/lib/src/jobs/maintenance/file-cleanup-jobs.ts   the three cron handlers; binds the pool
