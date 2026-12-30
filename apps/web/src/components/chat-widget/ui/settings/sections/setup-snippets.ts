@@ -1,21 +1,10 @@
 // apps/web/src/components/chat-widget/ui/settings/sections/setup-snippets.ts
+import type { SetupSnippet, SetupSnippetBlock } from '~/components/global/setup-snippet-view'
 import { CodeLanguage } from '~/components/workflow/ui/code-editor/types'
 
 export type SetupAudience = 'visitors' | 'both' | 'users'
 export type SetupFramework = 'code' | 'react' | 'vue' | 'angular'
 export type SetupCodeFlavor = 'basic-js' | 'npm' | 'spa'
-
-export interface SetupSnippetBlock {
-  language: CodeLanguage
-  value: string
-  title?: string
-}
-
-export interface SetupSnippet {
-  label: string
-  blocks: SetupSnippetBlock[]
-  note: string
-}
 
 const installBlock: SetupSnippetBlock = {
   language: CodeLanguage.shell,

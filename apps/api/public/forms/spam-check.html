@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spam check</title>
+<style>body{margin:0;background:transparent}</style>
+</head>
+<body>
+<div id="check"></div>
+<script>
+  const parentOrigin = decodeURIComponent(location.hash.slice(1))
+  const tell = (type, token) => parent.postMessage({ type: `auxx-form:${type}`, token }, parentOrigin)
+
+  window.onTurnstile = () => {
+    const widget = turnstile.render('#check', {
+      sitekey: document.documentElement.dataset.sitekey,
+      execution: 'execute',
+      appearance: 'interaction-only',
+      callback: (token) => tell('token', token),
+      'error-callback': () => {
+        tell('token')
+        return true
+      },
+      'timeout-callback': () => tell('token'),
+      'before-interactive-callback': () => tell('interactive'),
+    })
+    let used = false
+    addEventListener('message', (event) => {
+      if (event.source !== parent || event.data !== 'auxx-form:run') return
+      if (used) turnstile.reset(widget)
+      used = true
+      turnstile.execute(widget)
+    })
+    tell('ready')
+  }
+</script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onTurnstile" async defer></script>
+</body>
+</html>

@@ -549,3 +549,4 @@ export {
 } from './utils/field-type-mapper'
 // Type compatibility utilities
 export { getCompatibleTypes, isTypeCompatible } from './utils/type-compatibility'
+export { extractFormInputConfigs, type FormInputConfig } from './validation/form-input-validator'

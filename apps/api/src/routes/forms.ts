@@ -1,15 +1,18 @@
 // apps/api/src/routes/forms.ts
 
+import { readFile } from 'node:fs/promises'
 import { database } from '@auxx/database'
 import { UsageLimitError } from '@auxx/lib/errors'
 import {
   getSpamCheckSiteKey,
+  getWebsiteFormDomains,
   loadWebsiteForm,
   submitWebsiteForm,
   WebsiteFormError,
   type WebsiteFormFile,
 } from '@auxx/lib/website-forms'
 import { createScopedLogger } from '@auxx/logger'
+import { serveStatic } from '@hono/node-server/serve-static'
 import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { cors } from 'hono/cors'
@@ -34,6 +37,18 @@ const forms = new Hono()
 
 // Any website may read the answer, including a refusal; each request checks the allowed list.
 forms.use('*', cors({ origin: (origin) => origin, allowMethods: ['GET', 'POST'], maxAge: 600 }))
+
+/** GET /api/v1/forms/assets/forms.js — the script customers' websites load. */
+forms.get(
+  '/assets/forms.js',
+  serveStatic({
+    path: './public/forms/forms.js',
+    onFound: (_path, c) => {
+      c.header('Cache-Control', 'public, max-age=3600')
+      c.header('Cross-Origin-Resource-Policy', 'cross-origin')
+    },
+  })
+)
 
 const formKey = (c: Context) => c.req.param('shareToken') ?? null
 
@@ -85,6 +100,21 @@ forms.get('/:shareToken', async (c) => {
       spamCheckSiteKey: spamCheck ? getSpamCheckSiteKey() : null,
     })
   )
+})
+
+/** GET /api/v1/forms/:shareToken/spam-check — the check, framed by allowed websites only. */
+forms.get('/:shareToken/spam-check', async (c) => {
+  const domains = await getWebsiteFormDomains(database, c.req.param('shareToken'))
+  if (domains.isErr()) return refuse(c, domains.error)
+  const siteKey = getSpamCheckSiteKey()
+  if (!siteKey) return c.json(errorResponse('FORM_NOT_FOUND', 'No spam check configured'), 404)
+
+  const ancestors = domains.value.flatMap((domain) =>
+    domain === 'localhost' ? ['http://localhost:*'] : [`https://${domain}`, `https://*.${domain}`]
+  )
+  c.header('Content-Security-Policy', `frame-ancestors ${ancestors.join(' ') || "'none'"}`)
+  const page = await readFile('./public/forms/spam-check.html', 'utf8')
+  return c.html(page.replace('<html ', `<html data-sitekey="${encodeURIComponent(siteKey)}" `))
 })
 
 /**

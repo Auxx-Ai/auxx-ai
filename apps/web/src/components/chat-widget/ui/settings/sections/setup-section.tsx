@@ -10,15 +10,9 @@ import { ArrowUpRight, Code, ExternalLink } from 'lucide-react'
 import { parseAsStringLiteral, useQueryState } from 'nuqs'
 import { useMemo } from 'react'
 import { SettingsSection } from '~/components/global/settings-page'
-import CodeEditor from '~/components/workflow/ui/code-editor'
-import { CodeLanguage } from '~/components/workflow/ui/code-editor/types'
+import { type SetupSnippet, SetupSnippetView } from '~/components/global/setup-snippet-view'
 import { useEnv } from '~/providers/dehydrated-state-provider'
-import {
-  getSetupSnippets,
-  type SetupCodeFlavor,
-  type SetupFramework,
-  type SetupSnippet,
-} from './setup-snippets'
+import { getSetupSnippets, type SetupCodeFlavor, type SetupFramework } from './setup-snippets'
 import { ShopifyCard } from './shopify-card'
 
 interface SetupSectionProps {
@@ -151,25 +145,7 @@ export function SetupSection({ widget, channelId }: SetupSectionProps) {
           </RadioTab>
         )}
 
-        <div className='space-y-3'>
-          {activeSnippet.blocks.map((block, i) => {
-            const lines = block.value.split('\n').length
-            const isShell = block.language === CodeLanguage.shell
-            // header (28) + lines * 18 (CODE_EDITOR_LINE_HEIGHT) + 24px padding
-            const minHeight = isShell ? 56 : 28 + lines * 18 + 24
-            return (
-              <CodeEditor
-                key={`${audience}-${framework}-${flavor}-${i}`}
-                language={block.language}
-                value={block.value}
-                readOnly
-                title={block.title ?? activeSnippet.label}
-                minHeight={minHeight}
-              />
-            )
-          })}
-          <p className='text-sm text-muted-foreground'>{activeSnippet.note}</p>
-        </div>
+        <SetupSnippetView key={`${audience}-${framework}-${flavor}`} snippet={activeSnippet} />
 
         {/* Platforms axis — the frameworks above are "paste this snippet"; Shopify installs
             the widget through the Auxx app instead, so it gets its own control rather than a
