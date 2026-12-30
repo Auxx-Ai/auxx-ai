@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.246](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.245...auxx-v0.1.246) (2026-12-30)
+
+
+### Features
+
+* **homepage:** open Auxx Builder on what the page or ad promised ([#2482](https://github.com/Auxx-Ai/auxx-ai/issues/2482)) ([286ae46](https://github.com/Auxx-Ai/auxx-ai/commit/286ae46beea512aace97cc9f7c751ea65ffaa106))
+
+
+### Bug Fixes
+
+* **files:** stop deleting library files that have no attachment ([#2480](https://github.com/Auxx-Ai/auxx-ai/issues/2480)) ([0d3be67](https://github.com/Auxx-Ai/auxx-ai/commit/0d3be67ffe3e92d8c23d8d0a0295c0f7e1480d2d))
+
 ## [0.1.245](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.244...auxx-v0.1.245) (2026-12-24)
 
 
