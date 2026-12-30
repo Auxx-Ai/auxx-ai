@@ -1912,6 +1912,18 @@
       "import": "./dist/webhooks/webhook-endpoint/index.mjs",
       "default": "./src/webhooks/webhook-endpoint/index.ts"
     },
+    "./website-forms": {
+      "types": "./src/website-forms/index.ts",
+      "source": "./src/website-forms/index.ts",
+      "import": "./dist/website-forms/index.mjs",
+      "default": "./src/website-forms/index.ts"
+    },
+    "./website-forms/client": {
+      "types": "./src/website-forms/client.ts",
+      "source": "./src/website-forms/client.ts",
+      "import": "./dist/website-forms/client.mjs",
+      "default": "./src/website-forms/client.ts"
+    },
     "./widgets/types": {
       "types": "./src/widgets/types.ts",
       "source": "./src/widgets/types.ts",

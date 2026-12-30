@@ -280,7 +280,7 @@ describe('createWorkflowRun — the sink that owns the resolution', () => {
 
   async function create(
     userId: string | null | undefined,
-    extra: { endUserId?: string | null } = {}
+    extra: { endUserId?: string | null; saveWhenOverLimit?: boolean } = {}
   ) {
     const { createWorkflowRun } = await import('../../../workflows/workflow-execution-service')
     const { database } = await import('@auxx/database')
@@ -361,6 +361,19 @@ describe('createWorkflowRun — the sink that owns the resolution', () => {
 
       await expect(create(AUTHOR)).rejects.toBeInstanceOf(UsageLimitError)
       expect(insertSpy.values).toBeUndefined()
+    })
+
+    it('saves the run as failed over the limit when asked to', async () => {
+      usageGuard = { consume }
+      consume.mockResolvedValueOnce({ allowed: false, current: 10, limit: 10 })
+
+      await create(null, { saveWhenOverLimit: true })
+
+      expect(insertSpy.values).toMatchObject({
+        status: 'FAILED',
+        error: 'Not run: the monthly workflow run limit was reached',
+        finishedAt: expect.any(Date),
+      })
     })
 
     it('meters an anonymous public-share run against the org, with no user', async () => {

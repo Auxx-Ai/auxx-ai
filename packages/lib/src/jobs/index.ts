@@ -429,6 +429,10 @@ export {
 export { approvalReminderJob } from './workflow/approval-reminder-job'
 export { approvalTimeoutJob } from './workflow/approval-timeout-job'
 export {
+  type ExecuteWorkflowRunJobData,
+  executeWorkflowRunJob,
+} from './workflow/execute-workflow-run-job'
+export {
   executeMessageTrigger,
   type MessageTriggerJobData,
 } from './workflow/message-trigger-job'

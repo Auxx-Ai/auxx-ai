@@ -5,6 +5,7 @@ import { WorkflowRunStatus } from '@auxx/database/enums'
 import { getCachedWorkflowAppCount } from '@auxx/lib/cache'
 import { ForbiddenError } from '@auxx/lib/errors'
 import { FeatureKey, FeaturePermissionService, PermissionKey } from '@auxx/lib/permissions'
+import { normalizeWebsiteDomain } from '@auxx/lib/website-forms/client'
 import {
   triggerManualResourceWorkflow,
   triggerManualResourceWorkflowBulk,
@@ -157,6 +158,16 @@ const updateWorkflowSchema = z.object({
       submitButtonText: z.string().optional(),
       successMessage: z.string().optional(),
       maxConcurrentRuns: z.number().optional(),
+      showWorkflowDetails: z.boolean().optional(),
+      website: z
+        .object({
+          enabled: z.boolean(),
+          allowedDomains: z
+            .array(z.string().transform(normalizeWebsiteDomain).pipe(z.string()))
+            .max(50),
+          spamCheck: z.boolean().optional(),
+        })
+        .optional(),
     })
     .optional(),
   rateLimit: z
@@ -1458,6 +1469,9 @@ export const workflowRouter = createTRPCRouter({
           shareToken: null,
           webEnabled: false,
           apiEnabled: false,
+          config: workflow.config?.website
+            ? { ...workflow.config, website: { ...workflow.config.website, enabled: false } }
+            : workflow.config,
           updatedAt: new Date(),
         })
         .where(eq(schema.WorkflowApp.id, id))

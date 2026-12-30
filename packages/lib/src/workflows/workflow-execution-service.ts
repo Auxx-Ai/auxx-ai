@@ -138,9 +138,12 @@ export async function createWorkflowRun(
      * `EndUser.id`, not `User.id`.
      */
     endUserId?: string | null
+    /** Over the plan limit, save the run as FAILED instead of throwing, so its inputs survive. */
+    saveWhenOverLimit?: boolean
   }
 ) {
   const { workflow, organizationId, inputs, mode, userId } = params
+  let limitError: string | undefined
 
   // Usage guard: count workflow runs (skip test/dry-run mode)
   if (mode === 'production') {
@@ -150,7 +153,9 @@ export async function createWorkflowRun(
       const usageResult = await guard.consume(organizationId, 'workflowRuns', {
         userId: userId ?? undefined,
       })
-      if (!usageResult.allowed) {
+      if (!usageResult.allowed && params.saveWhenOverLimit) {
+        limitError = 'Not run: the monthly workflow run limit was reached'
+      } else if (!usageResult.allowed) {
         throw new UsageLimitError({
           metric: 'workflowRuns',
           current: usageResult.current ?? 0,
@@ -193,9 +198,9 @@ export async function createWorkflowRun(
       version: workflow.version.toString(),
       graph: workflow.graph || {},
       inputs,
-      status: params.status ?? WorkflowRunStatus.RUNNING,
-      error: params.error,
-      finishedAt: params.finishedAt,
+      status: limitError ? WorkflowRunStatus.FAILED : (params.status ?? WorkflowRunStatus.RUNNING),
+      error: limitError ?? params.error,
+      finishedAt: limitError ? new Date() : params.finishedAt,
       elapsedTime: params.elapsedTime ?? 0,
       totalTokens: 0,
       totalSteps: nodeCount,
