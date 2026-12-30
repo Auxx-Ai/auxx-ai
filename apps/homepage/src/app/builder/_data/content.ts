@@ -2,9 +2,6 @@
 
 import type { TapeApp } from '~/components/tape-mark'
 
-/** Where every call to action on the page goes (shared with the header). */
-export { BUILDER_APP_URL } from '../../_components/main/header-links'
-
 /** How the three apps hand work to each other. */
 export const WORKFLOW: { app: TapeApp; title: string; description: string }[] = [
   {

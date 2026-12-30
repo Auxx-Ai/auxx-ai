@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { Button } from '~/components/ui/button'
 import { cn } from '~/lib/utils'
-import { BUILDER_APP_URL } from '../_data/content'
+import { BuilderAppLink } from './builder-app-link'
 
 /** A hero's two buttons: the app, and a place on the page or another page. */
 export function HeroActions({
@@ -16,7 +16,7 @@ export function HeroActions({
   return (
     <div className={cn('mt-6 flex flex-wrap gap-3', className)}>
       <Button asChild>
-        <Link href={BUILDER_APP_URL}>Open Auxx Builder</Link>
+        <BuilderAppLink>Open Auxx Builder</BuilderAppLink>
       </Button>
       {secondary && (
         <Button asChild variant='outline'>
