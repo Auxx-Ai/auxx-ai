@@ -1,9 +1,8 @@
 // apps/homepage/src/app/builder/_components/builder-cta.tsx
 
-import Link from 'next/link'
 import { type TapeApp, TapeBand, TapeMark } from '~/components/tape-mark'
 import { Button } from '~/components/ui/button'
-import { BUILDER_APP_URL } from '../_data/content'
+import { BuilderAppLink } from './builder-app-link'
 
 /** The closing call to action, under one tape band of the page's apps. */
 export default function BuilderCta({
@@ -25,7 +24,7 @@ export default function BuilderCta({
         <h2 className='mt-6 text-balance text-4xl font-semibold md:text-5xl'>{title}</h2>
         <p className='text-muted-foreground mt-4 text-lg'>Free · No install · No credit card</p>
         <Button asChild size='lg' className='mt-8'>
-          <Link href={BUILDER_APP_URL}>Open Auxx Builder</Link>
+          <BuilderAppLink>Open Auxx Builder</BuilderAppLink>
         </Button>
       </div>
     </section>

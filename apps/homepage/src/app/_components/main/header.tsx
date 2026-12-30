@@ -2,6 +2,7 @@
 import { Menu, X } from 'lucide-react'
 import Link from 'next/link'
 import React from 'react'
+import { BuilderAppLink } from '~/app/builder/_components/builder-app-link'
 import { Logo } from '~/components/logo'
 import {
   Accordion,
@@ -23,7 +24,6 @@ import { useConfig } from '~/lib/config-context'
 import { cn } from '~/lib/utils'
 import { BuilderMobileNav, BuilderNavMenu } from './builder-nav'
 import {
-  BUILDER_APP_URL,
   getResourceLinks,
   industryLinks,
   type MobileLink,
@@ -139,9 +139,9 @@ export default function Header({ product }: { product?: 'builder' } = {}) {
               {product === 'builder' ? (
                 <div className='flex w-full flex-col space-y-3 sm:flex-row sm:gap-3 sm:space-y-0 md:w-fit'>
                   <Button asChild variant='default' size='sm'>
-                    <Link href={BUILDER_APP_URL}>
+                    <BuilderAppLink>
                       <span>Open Auxx Builder</span>
-                    </Link>
+                    </BuilderAppLink>
                   </Button>
                 </div>
               ) : (
