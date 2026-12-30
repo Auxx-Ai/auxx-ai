@@ -171,6 +171,8 @@ export interface FormInputNodeData extends BaseNodeData {
   // Core field properties
   /** The field label shown on the run form. Required — see the validator. */
   label: string
+  /** Name a website uses to send this field; falls back to one derived from the label. */
+  fieldName?: string
   /** The input type (defaults to STRING for backward compat) */
   inputType: BaseType
   placeholder?: string
@@ -263,6 +265,7 @@ const typeOptionsSchema = z
  */
 export const formInputNodeDataSchema = baseNodeDataSchema.extend({
   label: z.string(),
+  fieldName: z.string().optional(),
   inputType: z.enum(BaseType).default(BaseType.STRING),
   placeholder: z.string().optional(),
   required: z.boolean().default(false),
@@ -271,6 +274,20 @@ export const formInputNodeDataSchema = baseNodeDataSchema.extend({
   typeOptions: typeOptionsSchema,
   position: z.string().optional(),
 })
+
+const FIELD_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/
+
+/** Derive a field name from a label, e.g. "ZIP code" → `zip_code`. Empty when nothing usable is left. */
+export function deriveFieldName(label: string): string {
+  return label
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^[^a-z]+/, '')
+    .slice(0, 64)
+    .replace(/_+$/, '')
+}
 
 /**
  * Create default data for a form-input node
@@ -296,6 +313,14 @@ export function validateFormInputData(data: FormInputNodeData): NodeValidationRe
 
   if (!data.label?.trim()) {
     errors.push({ field: 'label', message: 'Label is required', type: 'error' })
+  }
+
+  if (data.fieldName && !FIELD_NAME_PATTERN.test(data.fieldName)) {
+    errors.push({
+      field: 'fieldName',
+      message: 'Use lowercase letters, numbers and underscores, starting with a letter',
+      type: 'error',
+    })
   }
 
   // Type-specific validation
@@ -529,7 +554,9 @@ export const formInputManifest: NodeManifest<FormInputNodeData> = {
       'the trigger). Use connect_nodes FROM the form-input node TO the trigger only to attach a ' +
       'form-input that already exists and is not wired up. A form-input node that is not ' +
       'attached to a trigger does nothing. ' +
-      '`label` is what the person filling the form sees and is required. `inputType` is one of ' +
+      '`label` is what the person filling the form sees and is required. `fieldName` is optional: ' +
+      'the lowercase name (letters, numbers, underscores) an external website uses to send this ' +
+      'field, derived from the label when omitted. `inputType` is one of ' +
       'string, number, boolean, email, url, phone, date, datetime, time, enum, file, currency, ' +
       'address, tags, array — it decides both the form control and the variables the node ' +
       'advertises downstream (`value` for simple types; `value.street1`… for address; ' +

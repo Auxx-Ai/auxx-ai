@@ -20,6 +20,7 @@ import { BaseType } from '../core/types'
 export interface FormInputConfig {
   nodeId: string
   label: string
+  fieldName?: string
   inputType: BaseType
   required?: boolean
   hint?: string // Helper text shown to end users when filling the input field
@@ -60,6 +61,7 @@ export function extractFormInputConfigs(graph: any): FormInputConfig[] {
     configs.push({
       nodeId: node.id,
       label: node.data.label || node.data.title || 'Input',
+      fieldName: node.data.fieldName,
       inputType: node.data.inputType || BaseType.STRING,
       required: node.data.required ?? false,
       hint: node.data.hint,
@@ -68,6 +70,24 @@ export function extractFormInputConfigs(graph: any): FormInputConfig[] {
   }
 
   return configs
+}
+
+/** Error message when a field's settings refuse this file type, otherwise null. */
+export function getFileTypeError(
+  fileOptions: Pick<
+    NonNullable<NonNullable<FormInputNodeData['typeOptions']>['file']>,
+    'allowedFileTypes' | 'allowedFileExtensions'
+  >,
+  filename: string
+): string | null {
+  if (!fileOptions.allowedFileTypes?.length) return null
+  const allowed = getExtensionsForCategories(
+    fileOptions.allowedFileTypes,
+    fileOptions.allowedFileExtensions
+  )
+  if (allowed.length === 0) return null
+  const ext = `.${filename.split('.').pop()?.toLowerCase()}`
+  return allowed.includes(ext) ? null : `File type ${ext} not allowed`
 }
 
 /**
@@ -179,24 +199,11 @@ export function validateFormInputs(graph: any, inputs: Record<string, any>): Val
           }
 
           // Validate file types
-          if (fileOpts.allowedFileTypes?.length) {
-            const allowedExtensions = getExtensionsForCategories(
-              fileOpts.allowedFileTypes,
-              fileOpts.allowedFileExtensions
-            )
-
-            for (const file of validFiles) {
-              const filename = (file as { filename?: string })?.filename
-              if (filename && allowedExtensions.length > 0) {
-                const ext = '.' + filename.split('.').pop()?.toLowerCase()
-                if (!allowedExtensions.includes(ext)) {
-                  errors.push({
-                    nodeId: config.nodeId,
-                    field: config.label,
-                    message: `File type ${ext} not allowed`,
-                  })
-                }
-              }
+          for (const file of validFiles) {
+            const filename = (file as { filename?: string })?.filename
+            const message = filename ? getFileTypeError(fileOpts, filename) : null
+            if (message) {
+              errors.push({ nodeId: config.nodeId, field: config.label, message })
             }
           }
         }

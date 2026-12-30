@@ -3,6 +3,7 @@
 'use client'
 
 import type { CurrencyFieldOptions } from '@auxx/lib/field-values/client'
+import { deriveFieldName } from '@auxx/lib/workflow-engine/client'
 import { produce } from 'immer'
 import React, { useCallback } from 'react'
 import { AddressComponentsEditor } from '~/components/custom-fields/ui/address-component-editor'
@@ -291,6 +292,19 @@ const FormInputPanelComponent: React.FC<FormInputPanelProps> = ({ nodeId, data }
               onChange={handleFieldChange('label')}
               varType={BaseType.STRING}
               placeholder='Enter field label'
+              disabled={isReadOnly}
+            />
+          </VarEditorFieldRow>
+
+          <VarEditorFieldRow
+            title='Field name'
+            description='The name a website uses to send this field'
+            type={BaseType.STRING}>
+            <ConstantInputAdapter
+              value={nodeData.fieldName || ''}
+              onChange={handleFieldChange('fieldName')}
+              varType={BaseType.STRING}
+              placeholder={deriveFieldName(nodeData.label || '') || 'e.g. zip_code'}
               disabled={isReadOnly}
             />
           </VarEditorFieldRow>
