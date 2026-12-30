@@ -16,6 +16,7 @@ import { Switch } from '@auxx/ui/components/switch'
 import { useStore } from '@xyflow/react'
 import { Globe, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { SetupSnippetView } from '~/components/global/setup-snippet-view'
 import { useEnv } from '~/providers/dehydrated-state-provider'
 import Field from '../../ui/field'
@@ -37,14 +38,23 @@ export function WorkflowWebsiteFormSection({
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
   const { apiUrl } = useEnv()
-  const nodes = useStore((state) => state.nodes)
+  // Only the form fields: React Flow replaces the node list on every drag frame.
+  const fields = useStore(
+    useShallow((state) =>
+      state.nodes.filter((node) => node.data.type === 'form-input').map((node) => node.data)
+    )
+  )
   const [flavor, setFlavor] = useState<WebsiteFormFlavor>('html')
   const snippets = useMemo(
     () =>
       shareToken
-        ? getWebsiteFormSnippets(apiUrl, shareToken, extractFormInputConfigs({ nodes }))
+        ? getWebsiteFormSnippets(
+            apiUrl,
+            shareToken,
+            extractFormInputConfigs({ nodes: fields.map((data) => ({ data })) })
+          )
         : null,
-    [apiUrl, shareToken, nodes]
+    [apiUrl, shareToken, fields]
   )
   const config = value ?? { enabled: false, allowedDomains: [] }
 

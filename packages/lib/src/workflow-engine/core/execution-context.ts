@@ -1488,7 +1488,8 @@ export class ExecutionContextManager implements ContextManager {
       this.userEmail,
       this.userName,
       this.organizationName,
-      this.organizationHandle
+      this.organizationHandle,
+      this.context.db
     )
 
     // Copy variables and state
@@ -1930,7 +1931,8 @@ export class ExecutionContextManager implements ContextManager {
       this.userEmail,
       this.userName,
       this.organizationName,
-      this.organizationHandle
+      this.organizationHandle,
+      this.context.db
     )
 
     // Copy only the necessary state, not the join states

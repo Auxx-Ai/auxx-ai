@@ -35,7 +35,7 @@ CMD ["deno", "run", \
      "--watch", \
      "--allow-net", \
      "--allow-env", \
-     "--allow-read=/app,/bundles", \
+     "--allow-read=/app,/bundles,/usr/bin/deno", \
      "--allow-sys", \
      "--allow-run", \
      "--no-check", \

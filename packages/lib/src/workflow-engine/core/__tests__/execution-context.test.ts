@@ -259,3 +259,23 @@ describe('ExecutionContextManager - Variable Validation', () => {
     })
   })
 })
+
+describe('ExecutionContextManager - parallel paths', () => {
+  it('passes the database connection on, so steps in a path can save', () => {
+    const db = {} as never
+    const manager = new ExecutionContextManager(
+      'wf',
+      'exec',
+      'org',
+      'user',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      db
+    )
+
+    expect(manager.createChildContext('child').getContext().db).toBe(db)
+    expect(manager.createIsolatedBranchContext('branch').getContext().db).toBe(db)
+  })
+})
