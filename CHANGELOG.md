@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.247](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.246...auxx-v0.1.247) (2026-12-30)
+
+
+### Features
+
+* **homepage:** say that auxx pdf is open source and link its repository ([#2483](https://github.com/Auxx-Ai/auxx-ai/issues/2483)) ([e9d1de2](https://github.com/Auxx-Ai/auxx-ai/commit/e9d1de2df229217573f6a6bef5b7f3433bcb8be1))
+
 ## [0.1.246](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.245...auxx-v0.1.246) (2026-12-30)
 
 
