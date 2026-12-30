@@ -13,6 +13,7 @@ import {
   WorkflowNodeType,
 } from '../workflow-engine/core/types'
 import { WorkflowEngine } from '../workflow-engine/core/workflow-engine'
+import { getFormFieldNames } from '../workflow-engine/validation'
 import { PollingTriggerService } from './polling-trigger-service'
 import { ScheduledTriggerService } from './scheduled-trigger-service'
 import { WorkflowTriggerType, type WorkflowVersion } from './types'
@@ -156,6 +157,10 @@ export class WorkflowVersionService {
 
       // Validate the draft before creating a published version
       await assertDraftIsPublishable(workflowApp.draftWorkflow)
+      if (workflowApp.config?.website?.enabled) {
+        const names = getFormFieldNames(workflowApp.draftWorkflow.graph)
+        if (names.isErr()) throw names.error
+      }
 
       // Get the next version number
       const latestVersion = workflowApp.workflows[0]?.version || 0

@@ -5,6 +5,7 @@ import {
   approvalTimeoutJob,
   executeMessageTrigger,
   executeResourceTrigger,
+  executeWorkflowRunJob,
   resumeWorkflowJob,
 } from '@auxx/lib/jobs'
 import { Queues } from '@auxx/lib/jobs/queues'
@@ -16,6 +17,7 @@ const jobMappings = {
   approvalReminderJob,
   executeResourceTrigger,
   executeMessageTrigger,
+  executeWorkflowRunJob,
 }
 
 /**

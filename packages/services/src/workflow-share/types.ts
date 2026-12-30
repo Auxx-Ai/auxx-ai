@@ -1,5 +1,7 @@
 // packages/services/src/workflow-share/types.ts
 
+import type { WorkflowWebsiteFormConfig } from '@auxx/database'
+
 /**
  * Access mode for web access to shared workflows
  * API access is controlled separately via apiEnabled flag
@@ -33,6 +35,7 @@ export interface WorkflowShareConfig {
   submitButtonText?: string
   successMessage?: string
   maxConcurrentRuns?: number
+  website?: WorkflowWebsiteFormConfig
 }
 
 /**

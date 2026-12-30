@@ -1,5 +1,6 @@
 // apps/web/src/components/workflow/panels/settings/workflow-access-settings.tsx
 
+import type { WorkflowWebsiteFormConfig } from '@auxx/database'
 import { toRecordId } from '@auxx/types/resource'
 import { AutosizeTextarea } from '@auxx/ui/components/autosize-textarea'
 import { Badge } from '@auxx/ui/components/badge'
@@ -59,6 +60,7 @@ import { useEnv } from '~/providers/dehydrated-state-provider'
 import { api } from '~/trpc/react'
 import Field from '../../ui/field'
 import Section from '../../ui/section'
+import { WorkflowWebsiteFormSection } from './workflow-website-form-section'
 
 /**
  * Who inside the workspace can see, run, and edit this workflow — per-workflow
@@ -134,6 +136,7 @@ interface WorkflowAccessSettingsProps {
     successMessage?: string
     maxConcurrentRuns?: number
     showWorkflowDetails?: boolean
+    website?: WorkflowWebsiteFormConfig
   }
   rateLimit?: {
     enabled: boolean
@@ -375,6 +378,19 @@ export const WorkflowAccessSettings = memo(function WorkflowAccessSettings({
     [config, saveShareSettings]
   )
 
+  /** Handle website form change */
+  const handleWebsiteChange = useCallback(
+    async (website: WorkflowWebsiteFormConfig) => {
+      if (website.enabled && !shareToken) {
+        await generateToken.mutateAsync({ id: workflowAppId })
+      }
+      const newConfig = { ...config, website }
+      setConfig(newConfig)
+      saveShareSettings({ config: newConfig })
+    },
+    [shareToken, workflowAppId, generateToken, config, saveShareSettings]
+  )
+
   /** Handle about textarea change - update local state and queue debounced save */
   const handleAboutChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -417,7 +433,7 @@ export const WorkflowAccessSettings = memo(function WorkflowAccessSettings({
     const confirmed = await confirm({
       title: 'Revoke all access?',
       description:
-        'This will disable both web and API access, and invalidate the share link. You can re-enable access later.',
+        'This will disable web, website form and API access, and invalidate the share link. You can re-enable access later.',
       confirmText: 'Revoke',
       cancelText: 'Cancel',
       destructive: true,
@@ -476,7 +492,7 @@ export const WorkflowAccessSettings = memo(function WorkflowAccessSettings({
   )
 
   // Check if any access is enabled
-  const hasAnyAccess = webEnabled || apiEnabled
+  const hasAnyAccess = webEnabled || apiEnabled || !!config.website?.enabled
 
   return (
     <>
@@ -648,6 +664,8 @@ export const WorkflowAccessSettings = memo(function WorkflowAccessSettings({
           </Field>
         </div>
       </Section>
+
+      <WorkflowWebsiteFormSection value={config.website} onChange={handleWebsiteChange} />
 
       {/* ═══════════════════════════════════════════════════════ */}
       {/* API ACCESS                                              */}

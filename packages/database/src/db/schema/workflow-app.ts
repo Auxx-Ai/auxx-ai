@@ -27,6 +27,15 @@ export interface WorkflowShareIcon {
   color: string
 }
 
+/** Lets a company's own website submit to this workflow's form. */
+export interface WorkflowWebsiteFormConfig {
+  enabled: boolean
+  /** Bare hostnames; each covers its subdomains. Empty allows no website. */
+  allowedDomains: string[]
+  /** Default true */
+  spamCheck?: boolean
+}
+
 /**
  * Configuration for shared workflow
  */
@@ -55,6 +64,7 @@ export interface WorkflowShareConfig {
   maxConcurrentRuns?: number
   /** Show detailed workflow execution events (all nodes) - default false for privacy */
   showWorkflowDetails?: boolean
+  website?: WorkflowWebsiteFormConfig
 }
 
 /**

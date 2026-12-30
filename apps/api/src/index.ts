@@ -28,6 +28,7 @@ import entitiesFindContactByEmail from './routes/entities/find-contact-by-email'
 import entitiesFindContactByPhone from './routes/entities/find-contact-by-phone'
 import entitiesGetValues from './routes/entities/get-values'
 import entitiesSetValues from './routes/entities/set-values'
+import forms from './routes/forms'
 import freeToolLeads from './routes/free-tool-leads'
 // Routes
 import health from './routes/health'
@@ -58,6 +59,8 @@ async function main() {
 
   // Global middleware
   app.use('*', logger())
+  // Own CORS: called from customers' websites. Must stay ahead of the global middleware.
+  app.route('/api/v1/forms', forms)
   app.use('*', corsMiddleware)
   app.use('*', errorMiddleware)
 
