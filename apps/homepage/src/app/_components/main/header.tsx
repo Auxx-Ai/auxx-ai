@@ -4,6 +4,7 @@ import Link from 'next/link'
 import React from 'react'
 import { BuilderAppLink } from '~/app/builder/_components/builder-app-link'
 import { Logo } from '~/components/logo'
+import { GithubMark } from '~/components/logos/github-mark'
 import {
   Accordion,
   AccordionContent,
@@ -24,6 +25,7 @@ import { useConfig } from '~/lib/config-context'
 import { cn } from '~/lib/utils'
 import { BuilderMobileNav, BuilderNavMenu } from './builder-nav'
 import {
+  BUILDER_REPO_URL,
   getResourceLinks,
   industryLinks,
   type MobileLink,
@@ -138,6 +140,16 @@ export default function Header({ product }: { product?: 'builder' } = {}) {
             <div className='max-lg:in-data-[state=active]:mt-6 max-lg:hidden max-lg:in-data-[state=active]:flex w-full flex-wrap items-center justify-end space-y-8 md:flex-nowrap lg:m-0 lg:flex lg:w-fit lg:gap-6 lg:space-y-0'>
               {product === 'builder' ? (
                 <div className='flex w-full flex-col space-y-3 sm:flex-row sm:gap-3 sm:space-y-0 md:w-fit'>
+                  <Button asChild variant='ghost' size='sm'>
+                    <a
+                      href={BUILDER_REPO_URL}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      aria-label='GitHub: the source code of Auxx PDF'>
+                      <GithubMark />
+                      <span className='lg:hidden'>GitHub</span>
+                    </a>
+                  </Button>
                   <Button asChild variant='default' size='sm'>
                     <BuilderAppLink>
                       <span>Open Auxx Builder</span>

@@ -1,6 +1,7 @@
 // apps/homepage/src/app/builder/_data/content.ts
 
 import type { TapeApp } from '~/components/tape-mark'
+import { OPEN_SOURCE_FAQ } from './open-source'
 
 /** How the three apps hand work to each other. */
 export const WORKFLOW: { app: TapeApp; title: string; description: string }[] = [
@@ -32,6 +33,7 @@ export const FAQS: { question: string; answer: string }[] = [
     answer:
       'Yes. Builder, PDF and Estimator are free to use today, with no credit card. Open builder.auxx.ai and start.',
   },
+  OPEN_SOURCE_FAQ,
   {
     question: 'Do I need to install anything?',
     answer:

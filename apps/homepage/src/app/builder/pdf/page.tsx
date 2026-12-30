@@ -6,6 +6,7 @@ import { BuilderPage, builderMetadata } from '../_components/builder-page'
 import { WallHero } from '../_components/hero-wall'
 import { FeatureGrid, IconPanel } from '../_components/icon-grid'
 import { MorePages } from '../_components/more-pages'
+import { OpenSource } from '../_components/open-source'
 import { Section, SectionHead } from '../_components/section'
 import Bluebeam from './_components/bluebeam'
 import Compare from './_components/compare'
@@ -92,6 +93,7 @@ export default function BuilderPdfPage() {
         />
         <FeatureGrid features={TOGETHER} columns={4} />
       </Section>
+      <OpenSource muted />
       <IndustryFaq faqs={PDF_FAQS} />
       <MorePages hrefs={['/builder/pdf/markup', '/builder/pdf/takeoff', '/builder/pdf/compare']} />
       <BuilderCta title='Open your next set of drawings.' apps={['pdf']} />

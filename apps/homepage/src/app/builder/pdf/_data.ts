@@ -2,6 +2,7 @@
 
 import type { Clip } from '../_components/clip-card'
 import type { IconItem } from '../_components/icon-grid'
+import { OPEN_SOURCE_FAQ } from '../_data/open-source'
 import { builderVideo } from '../_data/videos'
 
 /** The app's own tools on the hero's wall, 40 of them. */
@@ -293,4 +294,5 @@ export const PDF_FAQS: { question: string; answer: string }[] = [
     answer:
       'Auxx PDF is free to use today, with no credit card. It runs in your browser, and there is a desktop app for Mac and Windows.',
   },
+  OPEN_SOURCE_FAQ,
 ]
