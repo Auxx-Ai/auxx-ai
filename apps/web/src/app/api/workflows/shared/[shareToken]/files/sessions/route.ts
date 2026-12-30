@@ -1,7 +1,9 @@
 // apps/web/src/app/api/workflows/shared/[shareToken]/files/sessions/route.ts
 
 import { configService } from '@auxx/credentials'
+import type { FileTypeCategory } from '@auxx/lib/files/client'
 import { createStorageManager } from '@auxx/lib/files/server'
+import { getFileTypeError } from '@auxx/lib/workflow-engine'
 import { createScopedLogger } from '@auxx/logger'
 import { setRedisData } from '@auxx/redis'
 import { getSharedWorkflowByToken, verifyWorkflowPassport } from '@auxx/services/workflow-share'
@@ -42,6 +44,8 @@ function getFileInputConfig(graph: unknown, nodeId: string) {
           file?: {
             maxFileSize?: number
             allowedTypes?: string[]
+            allowedFileTypes?: FileTypeCategory[]
+            allowedFileExtensions?: string[]
             allowMultiple?: boolean
           }
         }
@@ -57,6 +61,8 @@ function getFileInputConfig(graph: unknown, nodeId: string) {
   return {
     maxFileSize: node.data.typeOptions?.file?.maxFileSize,
     allowedTypes: node.data.typeOptions?.file?.allowedTypes,
+    allowedFileTypes: node.data.typeOptions?.file?.allowedFileTypes,
+    allowedFileExtensions: node.data.typeOptions?.file?.allowedFileExtensions,
     allowMultiple: node.data.typeOptions?.file?.allowMultiple,
   }
 }
@@ -140,6 +146,11 @@ export async function POST(
       { error: `File too large. Maximum size is ${fileConfig.maxFileSize}MB` },
       { status: 400 }
     )
+  }
+
+  const fileTypeError = getFileTypeError(fileConfig, filename)
+  if (fileTypeError) {
+    return NextResponse.json({ error: fileTypeError }, { status: 400 })
   }
 
   // Validate file type

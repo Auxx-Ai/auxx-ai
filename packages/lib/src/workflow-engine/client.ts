@@ -275,6 +275,7 @@ export {
   type BooleanTypeOptions,
   type CurrencyTypeOptions,
   createFormInputDefaultData,
+  deriveFieldName,
   type EnumOption,
   type EnumTypeOptions,
   type FileTypeOptions,

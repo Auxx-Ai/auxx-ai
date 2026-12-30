@@ -120,6 +120,9 @@ export { safeJsonStringify } from './utils'
 export {
   extractFormInputConfigs,
   type FormInputConfig,
+  getFileTypeError,
+  getFormFieldNames,
+  mapInputsByFieldName,
   type ValidationError as FormInputValidationError,
   type ValidationResult as FormInputValidationResult,
   validateFormInputs,
