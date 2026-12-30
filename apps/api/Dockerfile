@@ -107,6 +107,7 @@ RUN groupadd --system --gid 1001 nodejs && \
 
 COPY --from=deploy --chown=api:nodejs /deployed /app
 COPY --from=builder --chown=api:nodejs /app/apps/api/public/app-runtime /app/public/app-runtime
+COPY --from=builder --chown=api:nodejs /app/apps/api/public/forms /app/public/forms
 
 # Shared entrypoint (Next.js URL substitution is a no-op here; geo block
 # downloads GeoLite2-City.mmdb on first boot when MAXMIND_LICENSE_KEY is set).

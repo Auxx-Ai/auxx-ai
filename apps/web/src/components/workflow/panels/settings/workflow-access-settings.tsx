@@ -665,7 +665,11 @@ export const WorkflowAccessSettings = memo(function WorkflowAccessSettings({
         </div>
       </Section>
 
-      <WorkflowWebsiteFormSection value={config.website} onChange={handleWebsiteChange} />
+      <WorkflowWebsiteFormSection
+        value={config.website}
+        shareToken={shareToken}
+        onChange={handleWebsiteChange}
+      />
 
       {/* ═══════════════════════════════════════════════════════ */}
       {/* API ACCESS                                              */}
