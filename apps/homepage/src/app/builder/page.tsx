@@ -10,6 +10,7 @@ import { FilmShelf } from './_components/film-shelf'
 import { FormatSection } from './_components/format-list'
 import { WallHero } from './_components/hero-wall'
 import { FeatureGrid } from './_components/icon-grid'
+import { OpenSourceStrip } from './_components/open-source'
 import { Section, SectionHead } from './_components/section'
 import TradeRoutes from './_components/trade-routes'
 import { VideoClip } from './_components/video-clip'
@@ -107,6 +108,7 @@ export default function BuilderHubPage() {
         lead='And writes the ones they ask for.'
         rows={HUB_FORMATS}
       />
+      <OpenSourceStrip />
       <IndustryFaq faqs={FAQS} />
       <BuilderCta />
     </BuilderPage>

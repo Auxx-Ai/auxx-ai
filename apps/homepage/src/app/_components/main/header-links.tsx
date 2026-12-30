@@ -191,6 +191,10 @@ export const productLinks: FeatureLink[] = [
 /** The Builder product's app; the header and menus point there instead of the auxx.ai sign-up. */
 export const BUILDER_APP_URL = 'https://builder.auxx.ai'
 
+/** The public source of Auxx PDF. */
+export const BUILDER_REPO = 'Auxx-Ai/auxx-builder'
+export const BUILDER_REPO_URL = `https://github.com/${BUILDER_REPO}`
+
 export const useCases: FeatureLink[] = [
   {
     href: '/solutions/shopify-stores',
