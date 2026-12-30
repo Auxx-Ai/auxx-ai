@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.248](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.247...auxx-v0.1.248) (2026-12-30)
+
+
+### Features
+
+* **workflows:** accept form submissions from a company's own website ([#2486](https://github.com/Auxx-Ai/auxx-ai/issues/2486)) ([25d90cd](https://github.com/Auxx-Ai/auxx-ai/commit/25d90cd664223bf79bdcdbba6d3fae9a8ca7616c))
+* **workflows:** add the website script and install snippets for forms ([#2487](https://github.com/Auxx-Ai/auxx-ai/issues/2487)) ([c239da3](https://github.com/Auxx-Ai/auxx-ai/commit/c239da332569370fb322d8bc8100f869b1d8f0f0))
+* **workflows:** name form fields and check upload types before the upload ([#2485](https://github.com/Auxx-Ai/auxx-ai/issues/2485)) ([6e543f5](https://github.com/Auxx-Ai/auxx-ai/commit/6e543f5905c8183e7911207473db47fec34fb943))
+
 ## [0.1.247](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.246...auxx-v0.1.247) (2026-12-30)
 
 
