@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.249](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.248...auxx-v0.1.249) (2026-12-30)
+
+
+### Bug Fixes
+
+* **workflows:** save drafts in split workflows and keep the editor fast ([#2489](https://github.com/Auxx-Ai/auxx-ai/issues/2489)) ([70cf178](https://github.com/Auxx-Ai/auxx-ai/commit/70cf178d7ad930d4ef07ed76c34070bf9ebbff6b))
+
 ## [0.1.248](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.247...auxx-v0.1.248) (2026-12-30)
 
 
