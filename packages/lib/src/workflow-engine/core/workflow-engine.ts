@@ -1236,9 +1236,11 @@ export class WorkflowEngine {
           .set({
             outputs: result.output,
             status:
-              result.status === NodeRunningStatus.Skipped
-                ? NodeRunningStatus.Skipped
+              result.status === NodeRunningStatus.Skipped ||
+              result.status === NodeRunningStatus.Failed
+                ? result.status
                 : NodeRunningStatus.Succeeded,
+            ...(result.status === NodeRunningStatus.Failed && { error: result.error }),
             elapsedTime: result.executionTime ? result.executionTime / 1000 : undefined,
             finishedAt: new Date(),
           })

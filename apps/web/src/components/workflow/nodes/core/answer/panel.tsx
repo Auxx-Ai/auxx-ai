@@ -2,6 +2,7 @@
 
 'use client'
 
+import { getComposerCapabilities } from '@auxx/lib/channels/client'
 import { Alert, AlertDescription, AlertTitle } from '@auxx/ui/components/alert'
 import { Button } from '@auxx/ui/components/button'
 import { Label } from '@auxx/ui/components/label'
@@ -12,12 +13,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@auxx/ui/components/select'
+import { useStore } from '@xyflow/react'
 import type React from 'react'
 import { memo, useCallback, useMemo, useState } from 'react'
-import { useChannelStore } from '~/components/channels/store/channel-store'
+import { channelLabel } from '~/components/channels/channel-label'
+import { useChannelStore, useSendableChannels } from '~/components/channels/store/channel-store'
 import { getIntegrationIcon } from '~/components/mail/mail-status-config'
 import { IntegrationPicker } from '~/components/pickers/integration-picker'
 import { useNodeCrud, useReadOnly } from '~/components/workflow/hooks'
+import {
+  ErrorHandlingSection,
+  type ErrorStrategyUpdate,
+} from '~/components/workflow/nodes/shared/error-handling-section'
 import { BaseType, VAR_MODE } from '~/components/workflow/types'
 import Field from '~/components/workflow/ui/field'
 import {
@@ -31,6 +38,7 @@ import { Editor } from '~/components/workflow/ui/prompt-editor'
 import Section from '~/components/workflow/ui/section'
 import { BasePanel } from '../../shared/base/base-panel'
 import { AutoResolveBadge } from './components/auto-resolve-badge'
+import { replyProviders } from './reply-providers'
 import { validateAnswerConfig } from './schema'
 import type { AnswerNodeData } from './types'
 
@@ -46,6 +54,7 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
   const { isReadOnly } = useReadOnly()
   const { inputs: nodeData, setInputs: setNodeData } = useNodeCrud<AnswerNodeData>(nodeId, data)
   const [showValidation, setShowValidation] = useState(false)
+  const [channelsOpen, setChannelsOpen] = useState(false)
 
   // Read channels from the hydrated store
   const integrations = useChannelStore((s) => s.channels)
@@ -55,6 +64,47 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
     if (!nodeData.integrationId) return null
     return integrations.find((i) => i.id === nodeData.integrationId)
   }, [nodeData.integrationId, integrations])
+
+  // A reply goes out on whichever channel its trigger listens to
+  const replyKey = useStore((s) =>
+    nodeData.messageType === 'new'
+      ? ''
+      : replyProviders(nodeData.recordId, s.nodes, integrations).join()
+  )
+  const possible =
+    nodeData.messageType === 'new'
+      ? selectedIntegration
+        ? [getComposerCapabilities(selectedIntegration.provider)]
+        : []
+      : replyKey.split(',').map((provider) => getComposerCapabilities(provider))
+  const lacks = (key: 'subject' | 'ccBcc' | 'attachments') =>
+    possible.filter((c) => c?.[key] === false).length
+  const isNever = (count: number) => possible.length > 0 && count === possible.length
+  const isPhone = possible.length > 0 && possible.every((c) => c?.recipientModel === 'phone')
+  const hasSubject = !isNever(lacks('subject'))
+  const hasCc = !isNever(lacks('ccBcc'))
+  const canAttach = !isNever(lacks('attachments'))
+  const hasFiles = !!nodeData.attachmentFiles?.length
+
+  // Only channels that can start a conversation, plus the one already chosen
+  const sendable = useSendableChannels()
+  const pickable =
+    selectedIntegration && !sendable.includes(selectedIntegration)
+      ? [selectedIntegration, ...sendable]
+      : sendable
+
+  const handleChannelChange = (integrationId?: string) => {
+    const next = integrations.find((i) => i.id === integrationId)
+    const nextModel = next && getComposerCapabilities(next.provider)?.recipientModel
+    // Email addresses are no use on a phone channel, and the other way round
+    const keepTo = !possible[0] || possible[0].recipientModel === nextModel
+    setNodeData({
+      ...nodeData,
+      integrationId,
+      ...(!keepTo && { to: [], toModes: [] }),
+    })
+    if (!showValidation) setShowValidation(true)
+  }
 
   // Validation
   const validationResult = useMemo(() => validateAnswerConfig(nodeData), [nodeData])
@@ -103,6 +153,11 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
     (value: string) => {
       setNodeData({ ...nodeData, text: value })
     },
+    [nodeData, setNodeData]
+  )
+
+  const handleErrorStrategyChange = useCallback(
+    (update: ErrorStrategyUpdate) => setNodeData({ ...nodeData, ...update }),
     [nodeData, setNodeData]
   )
 
@@ -171,27 +226,27 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
           {nodeData.messageType === 'new' && (
             <VarEditorFieldRow
               className=''
-              title='Integration'
-              description='Email integration to send from'
+              title='Channel'
+              description='Channel to send from'
               type={BaseType.STRING}
               isRequired
               validationError={showValidation ? getFieldErrorMessage('integrationId') : undefined}
               validationType={hasFieldErrorOfType('integrationId', 'error') ? 'error' : 'warning'}>
               <IntegrationPicker
+                open={channelsOpen}
+                onOpenChange={setChannelsOpen}
                 selected={nodeData.integrationId ? [nodeData.integrationId] : []}
-                onChange={(selected) => {
-                  setNodeData({ ...nodeData, integrationId: selected[0] })
-                  if (!showValidation) setShowValidation(true)
-                }}
+                onChange={(selected) => handleChannelChange(selected[0])}
+                integrations={pickable}
                 allowMultiple={false}>
                 <Button variant='outline' size='xs'>
                   {selectedIntegration ? (
                     <>
                       {getIntegrationIcon(selectedIntegration.provider)}
-                      {selectedIntegration.name || selectedIntegration.email || 'Integration'}
+                      {selectedIntegration.name || channelLabel(selectedIntegration)}
                     </>
                   ) : (
-                    'Select Integration'
+                    'Select channel'
                   )}
                 </Button>
               </IntegrationPicker>
@@ -233,63 +288,65 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
           )}
 
           {/* Subject field */}
-          <VarEditorFieldRow
-            title='Subject'
-            description={
-              isReplyMode
-                ? 'Email subject line (auto-resolves to Re: thread subject)'
-                : 'Email subject line (required)'
-            }
-            type={BaseType.STRING}
-            isRequired={nodeData.messageType === 'new'}
-            validationError={showValidation ? getFieldErrorMessage('subject') : undefined}
-            validationType={hasFieldErrorOfType('subject', 'error') ? 'error' : 'warning'}
-            onClear={
-              nodeData.subject && (!isReplyMode || nodeData.subjectIsAuto === false)
-                ? () => {
-                    setNodeData({ ...nodeData, subject: '' })
-                    if (!showValidation) setShowValidation(true)
-                  }
-                : undefined
-            }>
-            <div className='relative flex items-center'>
-              {isReplyMode && (
-                <div className='shrink-0 me-0.5 z-10 @sm:absolute @sm:right-full @sm:top-1/2 @sm:-translate-y-1/2'>
-                  <AutoResolveBadge
-                    isAuto={nodeData.subjectIsAuto ?? true}
-                    onChange={(isAuto) => setNodeData({ ...nodeData, subjectIsAuto: isAuto })}
+          {hasSubject && (
+            <VarEditorFieldRow
+              title='Subject'
+              description={
+                isReplyMode
+                  ? 'Email subject line (auto-resolves to Re: thread subject)'
+                  : 'Email subject line (required)'
+              }
+              type={BaseType.STRING}
+              isRequired={nodeData.messageType === 'new'}
+              validationError={showValidation ? getFieldErrorMessage('subject') : undefined}
+              validationType={hasFieldErrorOfType('subject', 'error') ? 'error' : 'warning'}
+              onClear={
+                nodeData.subject && (!isReplyMode || nodeData.subjectIsAuto === false)
+                  ? () => {
+                      setNodeData({ ...nodeData, subject: '' })
+                      if (!showValidation) setShowValidation(true)
+                    }
+                  : undefined
+              }>
+              <div className='relative flex items-center'>
+                {isReplyMode && (
+                  <div className='shrink-0 me-0.5 z-10 @sm:absolute @sm:right-full @sm:top-1/2 @sm:-translate-y-1/2'>
+                    <AutoResolveBadge
+                      isAuto={nodeData.subjectIsAuto ?? true}
+                      onChange={(isAuto) => setNodeData({ ...nodeData, subjectIsAuto: isAuto })}
+                    />
+                  </div>
+                )}
+                {!isReplyMode || nodeData.subjectIsAuto === false ? (
+                  <VarEditor
+                    nodeId={nodeId}
+                    value={nodeData.subject || ''}
+                    onChange={(value) => {
+                      setNodeData({ ...nodeData, subject: varEditorText(value) })
+                      if (!showValidation) setShowValidation(true)
+                    }}
+                    varType={BaseType.STRING}
+                    allowedTypes={[BaseType.STRING]}
+                    mode={VAR_MODE.RICH}
+                    placeholder='Enter subject or use variables'
+                    allowConstant={true}
+                    hideClearButton
                   />
-                </div>
-              )}
-              {!isReplyMode || nodeData.subjectIsAuto === false ? (
-                <VarEditor
-                  nodeId={nodeId}
-                  value={nodeData.subject || ''}
-                  onChange={(value) => {
-                    setNodeData({ ...nodeData, subject: varEditorText(value) })
-                    if (!showValidation) setShowValidation(true)
-                  }}
-                  varType={BaseType.STRING}
-                  allowedTypes={[BaseType.STRING]}
-                  mode={VAR_MODE.RICH}
-                  placeholder='Enter subject or use variables'
-                  allowConstant={true}
-                  hideClearButton
-                />
-              ) : (
-                <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
-                  Auto resolved
-                </span>
-              )}
-            </div>
-          </VarEditorFieldRow>
+                ) : (
+                  <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
+                    Auto resolved
+                  </span>
+                )}
+              </div>
+            </VarEditorFieldRow>
+          )}
 
           {/* To field */}
           <VarEditorFieldRow
             className=''
             title='To'
-            description='Email recipients'
-            type={BaseType.EMAIL}
+            description={isPhone ? 'Phone numbers to text' : 'Email recipients'}
+            type={isPhone ? BaseType.PHONE : BaseType.EMAIL}
             isRequired={nodeData.messageType === 'new' || nodeData.toIsAuto === false}
             validationError={showValidation ? getFieldErrorMessage('to') : undefined}
             validationType={hasFieldErrorOfType('to', 'error') ? 'error' : 'warning'}>
@@ -310,12 +367,14 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
                     if (!showValidation) setShowValidation(true)
                   }}
                   modes={nodeData.toModes}
-                  varType={BaseType.EMAIL}
+                  varType={isPhone ? BaseType.PHONE : BaseType.EMAIL}
                   nodeId={nodeId}
                   disabled={isReadOnly}
                   allowConstant={true}
-                  placeholder='Enter email or select variable'
-                  placeholderConstant='Enter email address'
+                  placeholder={
+                    isPhone ? 'Enter number or select variable' : 'Enter email or select variable'
+                  }
+                  placeholderConstant={isPhone ? 'Enter phone number' : 'Enter email address'}
                 />
               ) : (
                 <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
@@ -325,79 +384,88 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
             </div>
           </VarEditorFieldRow>
 
-          {/* CC field */}
-          <VarEditorFieldRow
-            className=''
-            title='CC'
-            description='Carbon copy recipients'
-            type={BaseType.EMAIL}>
-            <div className='relative flex items-center'>
-              {isReplyMode && (
-                <div className='shrink-0 me-0.5 z-10 @sm:absolute @sm:right-full @sm:top-1/2 @sm:-translate-y-1/2'>
-                  <AutoResolveBadge
-                    isAuto={nodeData.ccIsAuto ?? true}
-                    onChange={(isAuto) => setNodeData({ ...nodeData, ccIsAuto: isAuto })}
-                  />
+          {hasCc && (
+            <>
+              {/* CC field */}
+              <VarEditorFieldRow
+                className=''
+                title='CC'
+                description='Carbon copy recipients'
+                type={BaseType.EMAIL}>
+                <div className='relative flex items-center'>
+                  {isReplyMode && (
+                    <div className='shrink-0 me-0.5 z-10 @sm:absolute @sm:right-full @sm:top-1/2 @sm:-translate-y-1/2'>
+                      <AutoResolveBadge
+                        isAuto={nodeData.ccIsAuto ?? true}
+                        onChange={(isAuto) => setNodeData({ ...nodeData, ccIsAuto: isAuto })}
+                      />
+                    </div>
+                  )}
+                  {!isReplyMode || nodeData.ccIsAuto === false ? (
+                    <VarEditorArray
+                      value={nodeData.cc || []}
+                      onChange={(values, modes) =>
+                        setNodeData({ ...nodeData, cc: values, ccModes: modes })
+                      }
+                      modes={nodeData.ccModes}
+                      varType={BaseType.EMAIL}
+                      nodeId={nodeId}
+                      disabled={isReadOnly}
+                      allowConstant={true}
+                      placeholder='Enter email or select variable'
+                      placeholderConstant='Enter email address'
+                    />
+                  ) : (
+                    <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
+                      Auto resolved
+                    </span>
+                  )}
                 </div>
-              )}
-              {!isReplyMode || nodeData.ccIsAuto === false ? (
-                <VarEditorArray
-                  value={nodeData.cc || []}
-                  onChange={(values, modes) =>
-                    setNodeData({ ...nodeData, cc: values, ccModes: modes })
-                  }
-                  modes={nodeData.ccModes}
-                  varType={BaseType.EMAIL}
-                  nodeId={nodeId}
-                  disabled={isReadOnly}
-                  allowConstant={true}
-                  placeholder='Enter email or select variable'
-                  placeholderConstant='Enter email address'
-                />
-              ) : (
-                <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
-                  Auto resolved
-                </span>
-              )}
-            </div>
-          </VarEditorFieldRow>
+              </VarEditorFieldRow>
 
-          {/* BCC field */}
-          <VarEditorFieldRow
-            title='BCC'
-            description='Blind carbon copy recipients'
-            type={BaseType.EMAIL}>
-            <div className='relative flex items-center'>
-              {isReplyMode && (
-                <div className='shrink-0 me-0.5 z-10 @sm:absolute @sm:right-full @sm:top-1/2 @sm:-translate-y-1/2'>
-                  <AutoResolveBadge
-                    isAuto={nodeData.bccIsAuto ?? true}
-                    onChange={(isAuto) => setNodeData({ ...nodeData, bccIsAuto: isAuto })}
-                  />
+              {/* BCC field */}
+              <VarEditorFieldRow
+                title='BCC'
+                description='Blind carbon copy recipients'
+                type={BaseType.EMAIL}>
+                <div className='relative flex items-center'>
+                  {isReplyMode && (
+                    <div className='shrink-0 me-0.5 z-10 @sm:absolute @sm:right-full @sm:top-1/2 @sm:-translate-y-1/2'>
+                      <AutoResolveBadge
+                        isAuto={nodeData.bccIsAuto ?? true}
+                        onChange={(isAuto) => setNodeData({ ...nodeData, bccIsAuto: isAuto })}
+                      />
+                    </div>
+                  )}
+                  {!isReplyMode || nodeData.bccIsAuto === false ? (
+                    <VarEditorArray
+                      value={nodeData.bcc || []}
+                      onChange={(values, modes) =>
+                        setNodeData({ ...nodeData, bcc: values, bccModes: modes })
+                      }
+                      modes={nodeData.bccModes}
+                      varType={BaseType.EMAIL}
+                      nodeId={nodeId}
+                      disabled={isReadOnly}
+                      allowConstant={true}
+                      placeholder='Enter email or select variable'
+                      placeholderConstant='Enter email address'
+                    />
+                  ) : (
+                    <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
+                      Auto resolved
+                    </span>
+                  )}
                 </div>
-              )}
-              {!isReplyMode || nodeData.bccIsAuto === false ? (
-                <VarEditorArray
-                  value={nodeData.bcc || []}
-                  onChange={(values, modes) =>
-                    setNodeData({ ...nodeData, bcc: values, bccModes: modes })
-                  }
-                  modes={nodeData.bccModes}
-                  varType={BaseType.EMAIL}
-                  nodeId={nodeId}
-                  disabled={isReadOnly}
-                  allowConstant={true}
-                  placeholder='Enter email or select variable'
-                  placeholderConstant='Enter email address'
-                />
-              ) : (
-                <span className='flex h-8 items-center text-xs text-muted-foreground px-2'>
-                  Auto resolved
-                </span>
-              )}
-            </div>
-          </VarEditorFieldRow>
+              </VarEditorFieldRow>
+            </>
+          )}
         </VarEditorField>
+        {hasSubject && lacks('subject') > 0 && (
+          <p className='pt-2 text-xs text-muted-foreground'>
+            Subject, CC and BCC are only used when the reply goes out by email.
+          </p>
+        )}
       </Section>
 
       {/* Section 2: Message Content */}
@@ -411,24 +479,40 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
           readOnly={isReadOnly}
           minHeight={200}
         />
-        <Field title='Attachments' className='pt-2'>
-          <VarEditorField className='rounded-lg min-h-9'>
-            <VarEditorArray
-              value={nodeData.attachmentFiles || []}
-              onChange={(values, modes) =>
-                setNodeData({ ...nodeData, attachmentFiles: values, attachmentFilesModes: modes })
-              }
-              modes={nodeData.attachmentFilesModes}
-              varType={BaseType.FILE}
-              nodeId={nodeId}
-              disabled={isReadOnly}
-              allowConstant={true}
-              placeholder='Select files or use variable'
-              placeholderConstant='Select files...'
-            />
-          </VarEditorField>
-        </Field>
+        {(canAttach || hasFiles) && (
+          <Field title='Attachments' className='pt-2'>
+            <VarEditorField className='rounded-lg min-h-9'>
+              <VarEditorArray
+                value={nodeData.attachmentFiles || []}
+                onChange={(values, modes) =>
+                  setNodeData({ ...nodeData, attachmentFiles: values, attachmentFilesModes: modes })
+                }
+                modes={nodeData.attachmentFilesModes}
+                varType={BaseType.FILE}
+                nodeId={nodeId}
+                disabled={isReadOnly}
+                allowConstant={true}
+                placeholder='Select files or use variable'
+                placeholderConstant='Select files...'
+              />
+            </VarEditorField>
+            {hasFiles && lacks('attachments') > 0 && (
+              <p className='pt-2 text-xs text-bad-500'>
+                {canAttach
+                  ? 'The step fails if the reply goes out on a channel that cannot send files.'
+                  : 'This channel cannot send files. Remove them, or the step will fail.'}
+              </p>
+            )}
+          </Field>
+        )}
       </Section>
+
+      <ErrorHandlingSection
+        nodeId={nodeId}
+        nodeType='answer'
+        errorStrategy={nodeData.error_strategy}
+        onChange={handleErrorStrategyChange}
+      />
 
       {/* Section 3: Test Mode */}
       <Section
@@ -458,7 +542,7 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
           <Alert variant='blue'>
             <AlertTitle>Live Mode</AlertTitle>
             <AlertDescription>
-              Test runs of this workflow will send real emails from the connected inbox.
+              Test runs of this workflow will send real messages from the connected channel.
             </AlertDescription>
           </Alert>
         )}
@@ -468,7 +552,7 @@ export const AnswerPanel: React.FC<AnswerPanelProps> = memo(({ nodeId, data }) =
             <AlertDescription>
               {testBehavior === 'draft'
                 ? 'Replies are saved as drafts on the thread instead of being sent (even in live runs) until this is set back to Default.'
-                : 'This node will not send real emails (even in live runs) until this is set back to Default.'}
+                : 'This node will not send real messages (even in live runs) until this is set back to Default.'}
             </AlertDescription>
           </Alert>
         )}

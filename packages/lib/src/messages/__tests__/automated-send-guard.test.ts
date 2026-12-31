@@ -20,6 +20,8 @@ vi.mock('@auxx/redis', () => ({
 const settings = {
   'email.automation.maxPerRecipientPerHour': 2,
   'email.automation.maxPerOrgPer15Min': 30,
+  'sms.automation.maxPerRecipientPerHour': 1,
+  'sms.automation.maxPerOrgPer15Min': 3,
 } as Record<string, unknown>
 
 vi.mock('../../settings/read', () => ({
@@ -98,6 +100,19 @@ describe('checkAutomatedSendLimits', () => {
       recipientEmail: 'r31@example.com',
     })
     expect(next).toMatchObject({ allowed: false, scope: 'org', firstTrip: false })
+  })
+
+  it('counts texts against their own limits, not the email ones', async () => {
+    const send = (recipientEmail: string, channel?: 'sms') =>
+      checkAutomatedSendLimits({ organizationId: 'org-4', recipientEmail, channel })
+
+    expect((await send('+18055550100', 'sms')).allowed).toBe(true)
+    expect(await send('+18055550100', 'sms')).toMatchObject({ scope: 'recipient', limit: 1 })
+
+    await send('+18055550101', 'sms')
+    await send('+18055550102', 'sms')
+    expect(await send('+18055550103', 'sms')).toMatchObject({ scope: 'org', limit: 3 })
+    expect((await send('a@example.com')).allowed).toBe(true)
   })
 
   it('treats a limit of 0 as disabled', async () => {

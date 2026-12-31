@@ -2,8 +2,10 @@
 
 'use client'
 
+import { Alert, AlertDescription, AlertTitle } from '@auxx/ui/components/alert'
 import { Badge } from '@auxx/ui/components/badge'
 import { ScrollArea } from '@auxx/ui/components/scroll-area'
+import { AlertCircle } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { BlockCard, type BlockCardAction } from '~/components/kopilot/ui/blocks/block-card'
 import { RecipientChip } from '~/components/kopilot/ui/blocks/recipient-chip'
@@ -23,6 +25,7 @@ interface AnswerOutputs {
   cc?: string[]
   text?: string
   timestamp?: string
+  error?: string
 }
 
 const MESSAGE_TYPE_LABELS: Record<string, string> = {
@@ -49,6 +52,16 @@ export function AnswerTraceRenderer({ execution }: TraceRendererProps) {
     const params = new URLSearchParams(onMailRoute ? searchParams.toString() : '')
     params.set('tid', outputs.threadId)
     router.push(`${basePath}?${params.toString()}`)
+  }
+
+  if (outputs.error) {
+    return (
+      <Alert variant='destructive'>
+        <AlertCircle />
+        <AlertTitle>Message not sent</AlertTitle>
+        <AlertDescription>{outputs.error}</AlertDescription>
+      </Alert>
+    )
   }
 
   // Pre-enrichment runs (draft/live sends persisted before subject/text landed

@@ -1,6 +1,11 @@
 // packages/lib/src/messages/message-sender.service.ts
 import { type Database, database as db, schema } from '@auxx/database'
-import { IntegrationProviderType, ParticipantRole, SendStatus } from '@auxx/database/enums'
+import {
+  IdentifierType,
+  IntegrationProviderType,
+  ParticipantRole,
+  SendStatus,
+} from '@auxx/database/enums'
 import type { ParticipantRole as ParticipantRoleType } from '@auxx/database/types'
 import { createScopedLogger } from '@auxx/logger'
 import { getRedisClient } from '@auxx/redis'
@@ -325,7 +330,17 @@ export class MessageSenderService {
       // automated reply, and the guard would block them precisely because part 1
       // just landed. The guard still applies to the first part, which is the one
       // that represents the send.
-      if (isAutomatedSend && !threadContext.isPending && !internal?.splitContinuation) {
+      // A NEW text to a known number joins the one conversation we have with them, so
+      // "twice in a row" is normal there. The SMS rate limit below covers those.
+      const isPhoneChannel =
+        identifierTypeForProvider(capabilities.provider) === IdentifierType.PHONE
+      const isNewText = isPhoneChannel && this.isPlaceholderThreadId(input.threadId)
+      if (
+        isAutomatedSend &&
+        !threadContext.isPending &&
+        !internal?.splitContinuation &&
+        !isNewText
+      ) {
         await this.assertAlternation(threadContext.id, input.organizationId)
       }
       // Step 2.5: Send-time suppression + List-Unsubscribe context (signals plan 02
@@ -354,30 +369,33 @@ export class MessageSenderService {
       // `emailContext`), but the rate limiter keys on a raw address and needs no contact
       // — the `entityInstanceId` requirement it inherited from that block was an accident
       // of nesting, not a decision, and left unlinked recipients with no rate limiting.
-      const recipientAddress = this.resolveOutboundEmailAddress({
-        provider: capabilities.provider,
-        participants,
-      })
+      const recipientAddress = isPhoneChannel
+        ? (participants.to[0]?.identifier ?? null)
+        : this.resolveOutboundEmailAddress({ provider: capabilities.provider, participants })
+      const limitChannel = isPhoneChannel ? 'sms' : 'email'
       if (isAutomatedSend && recipientAddress) {
         // Rate limits for automated sends (machine-mail plan Phase 3) — per-recipient
         // cooldown + org circuit breaker. Defense-in-depth behind machine-mail detection.
         const rateLimit = await checkAutomatedSendLimits({
           organizationId: input.organizationId,
           recipientEmail: recipientAddress,
+          channel: limitChannel,
         })
         if (!rateLimit.allowed) {
           if (rateLimit.scope === 'org' && rateLimit.firstTrip) {
             await notifyAdminsOfSendBreakerTrip({
               organizationId: input.organizationId,
               limit: rateLimit.limit,
+              channel: limitChannel,
             })
           }
+          const noun = isPhoneChannel ? 'texts' : 'emails'
           throw new ForbiddenError(
             rateLimit.scope === 'recipient'
               ? `Automated send to ${recipientAddress} blocked: recipient received ` +
-                  `${rateLimit.limit} automated emails in the last hour (possible loop)`
+                  `${rateLimit.limit} automated ${noun} in the last hour (possible loop)`
               : `Automated send blocked: organization exceeded ${rateLimit.limit} automated ` +
-                  'emails in 15 minutes (circuit breaker tripped, admins notified)'
+                  `${noun} in 15 minutes (circuit breaker tripped, admins notified)`
           )
         }
       }

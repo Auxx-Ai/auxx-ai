@@ -18,6 +18,7 @@ import { cn } from '@auxx/ui/lib/utils'
 import { Check } from 'lucide-react'
 import type React from 'react'
 import { useState } from 'react'
+import { channelLabel } from '~/components/channels/channel-label'
 import { useChannelStore } from '~/components/channels/store/channel-store'
 import { getIntegrationColor, getIntegrationIconClass } from '../mail/mail-status-config'
 
@@ -27,7 +28,13 @@ interface Integration {
   provider: string
   email: string | null
   enabled: boolean
+  identifier?: string
+  displayName?: string | null
 }
+
+/** The channel's name, or the address or number it sends from. */
+const nameOf = (channel: Integration) =>
+  channel.name || channelLabel({ ...channel, email: channel.email ?? undefined })
 
 interface IntegrationPickerProps {
   open?: boolean
@@ -125,7 +132,7 @@ export function IntegrationPicker({
   // Filter integrations based on search
   const filteredIntegrations = integrations.filter((integration) => {
     const searchText =
-      `${integration.name || ''} ${integration.provider} ${integration.email || ''}`.toLowerCase()
+      `${nameOf(integration)} ${integration.provider} ${integration.email || ''}`.toLowerCase()
     return searchText.includes(searchValue.toLowerCase())
   })
 
@@ -166,7 +173,7 @@ export function IntegrationPicker({
               {filteredIntegrations.map((integration) => {
                 const Icon = getIntegrationIconClass(integration.provider)
                 const color = getIntegrationColor(integration.provider)
-                const displayName = integration.name || `${integration.provider} Integration`
+                const displayName = nameOf(integration)
 
                 return (
                   <CommandItem
@@ -182,7 +189,7 @@ export function IntegrationPicker({
                       </div>
                       <div className='flex flex-col'>
                         <span className='text-sm font-medium'>{displayName}</span>
-                        {integration.email && (
+                        {integration.email && integration.email !== displayName && (
                           <span className='text-xs text-muted-foreground'>{integration.email}</span>
                         )}
                       </div>
@@ -218,8 +225,7 @@ export function IntegrationPicker({
 
                   const Icon = getIntegrationIconClass(selectedIntegration.provider)
                   const color = getIntegrationColor(selectedIntegration.provider)
-                  const displayName =
-                    selectedIntegration.name || `${selectedIntegration.provider} Integration`
+                  const displayName = nameOf(selectedIntegration)
 
                   return (
                     <Badge key={selectedId} variant='secondary' className='flex items-center'>

@@ -289,3 +289,46 @@ describe('rate limiter hoist (§6 fix #4)', () => {
     )
   })
 })
+
+describe('texts', () => {
+  const text = (overrides = {}) =>
+    baseInput({
+      subject: undefined,
+      to: [{ identifier: '+18055550100', identifierType: 'PHONE' }],
+      ...overrides,
+    })
+
+  beforeEach(() => {
+    mocks.state.integrationRow = { provider: 'openphone' }
+    mocks.state.messageRows = [{ isInbound: false, isAutomatedSend: true }]
+  })
+
+  it('allows a new automated text into the existing conversation', async () => {
+    await expect(createAutomatedService().sendMessage(text())).rejects.toThrow('COMPOSE_REACHED')
+  })
+
+  it('still blocks two automated replies in a row', async () => {
+    await expect(
+      createAutomatedService().sendMessage(text({ threadId: 'thread-1' }))
+    ).rejects.toThrow(/alternation guard/i)
+  })
+
+  it('rate-limits automated texts by number, apart from email', async () => {
+    mocks.checkAutomatedSendLimits.mockResolvedValue({
+      allowed: false,
+      scope: 'recipient',
+      limit: 2,
+      count: 3,
+      firstTrip: true,
+    })
+    await expect(createAutomatedService().sendMessage(text())).rejects.toThrow(/2 automated texts/)
+    expect(mocks.checkAutomatedSendLimits).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientEmail: '+18055550100', channel: 'sms' })
+    )
+  })
+
+  it('never limits a person texting by hand', async () => {
+    await expect(createHumanService().sendMessage(text())).rejects.toThrow('COMPOSE_REACHED')
+    expect(mocks.checkAutomatedSendLimits).not.toHaveBeenCalled()
+  })
+})

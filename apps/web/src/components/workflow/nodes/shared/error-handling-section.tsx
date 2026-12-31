@@ -5,9 +5,11 @@
 import {
   ErrorStrategy,
   getManifest,
+  hasFailBranch,
   normalizeErrorStrategy,
   type TargetBranch,
 } from '@auxx/lib/workflow-engine/client'
+import { Button } from '@auxx/ui/components/button'
 import {
   Select,
   SelectContent,
@@ -152,6 +154,11 @@ export function ErrorHandlingSection({
   // choice that is being withheld; the copy alone is the honest rendering.
   const onlyStrategy = selectable.length === 1 ? selectable[0] : null
 
+  // Nodes saved before their type had a fail branch store no strategy, so the
+  // canvas renders no branch until the author adds it
+  const canAddBranch =
+    onlyStrategy === ErrorStrategy.fail && !hasFailBranch({ error_strategy: errorStrategy })
+
   return (
     <Section
       className={className}
@@ -159,7 +166,15 @@ export function ErrorHandlingSection({
       collapsible={current === ErrorStrategy.default}
       open={current === ErrorStrategy.default}
       actions={
-        onlyStrategy ? (
+        canAddBranch ? (
+          <Button
+            variant='outline'
+            size='xs'
+            disabled={isReadOnly}
+            onClick={() => setStrategy(ErrorStrategy.fail)}>
+            Add fail branch
+          </Button>
+        ) : onlyStrategy ? (
           <span className='text-sm text-primary-500'>{STRATEGY_COPY[onlyStrategy].label}</span>
         ) : (
           <Select value={current} onValueChange={setStrategy} disabled={isReadOnly}>

@@ -186,7 +186,7 @@ describe('manifest declarations', () => {
     // An exact-set assertion, not a superset: opting a type in is a product
     // decision, so a new entry here has to be a deliberate edit. `format` stays
     // out because a format failure IS a config bug and routing around it hides
-    // the fix; `answer`, `information-extractor` and `text-classifier` are
+    // the fix; `information-extractor` and `text-classifier` are
     // AI-backed but were never decided, so only `ai` itself is in.
     const declaring = listManifests()
       .filter((manifest) => manifest.errorHandling)
@@ -194,6 +194,7 @@ describe('manifest declarations', () => {
       .sort()
     expect(declaring).toEqual([
       'ai',
+      'answer',
       'chunker',
       'crud',
       'dataset',
@@ -202,6 +203,15 @@ describe('manifest declarations', () => {
       'knowledge-retrieval',
       'list',
     ])
+  })
+
+  it('answer offers fail alone and says what a failed send leaves behind', () => {
+    expect(answerManifest.errorHandling).toEqual({
+      strategies: [ErrorStrategy.fail],
+      defaultStrategy: ErrorStrategy.fail,
+      failOutputs: ['sent', 'error'],
+      failureOnlyOutputs: ['error'],
+    })
   })
 
   it.each([
@@ -341,9 +351,8 @@ describe('manifest declarations', () => {
 
   it('a type that does not declare errorHandling exposes no fail branch', () => {
     // ABSENT means "a failure is fatal". `format` failing IS a config bug, so
-    // it stays out deliberately; `answer` is AI-backed and simply was not part
-    // of the §16.3 decision, so it stays out until it is.
-    for (const manifest of [formatManifest, answerManifest]) {
+    // it stays out deliberately.
+    for (const manifest of [formatManifest]) {
       expect(manifest.errorHandling).toBeUndefined()
       // Even a config that carries the key gets nothing — the declaration is
       // what grants the branch, not the presence of the field.
@@ -388,6 +397,7 @@ describe('step-4 opt-ins — behaviour preservation for existing rows', () => {
     ['knowledge-retrieval', knowledgeRetrievalManifest],
     ['list', listManifest],
     ['ai', aiManifest],
+    ['answer', answerManifest],
   ]
 
   it.each(OPTED_IN)('%s exposes source alone for a config with no error_strategy', (_id, m) => {
