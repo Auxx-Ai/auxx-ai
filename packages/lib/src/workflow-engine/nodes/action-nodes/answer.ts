@@ -1,11 +1,13 @@
 // packages/lib/src/workflow-engine/nodes/action-nodes/answer.ts
 
-import { schema } from '@auxx/database'
+import { database, schema } from '@auxx/database'
 import { IdentifierType, ParticipantRole } from '@auxx/database/enums'
 import type { DraftAttachment } from '@auxx/types/draft'
 import type { RecordId } from '@auxx/types/resource'
 import { getDefinitionId, getInstanceId, isRecordId } from '@auxx/types/resource'
+import { formatPhoneNumber } from '@auxx/utils'
 import { and, desc, eq, inArray } from 'drizzle-orm'
+import { getComposerCapabilities, identifierTypeForProvider } from '../../../channels/capabilities'
 import { DraftService } from '../../../drafts/draft-service'
 import { MessageSenderService } from '../../../messages/message-sender.service'
 import type {
@@ -54,6 +56,15 @@ type AnswerNodeData = NodeData &
     | 'test_behavior'
   >
 
+/** What the sending channel supports. */
+interface SendChannel {
+  isPhone: boolean
+  hasSubject: boolean
+  hasCc: boolean
+  hasAttachments: boolean
+  maxLength?: number
+}
+
 /**
  * Flatten one attachment row into bare file ids.
  *
@@ -87,12 +98,34 @@ function toFileIds(value: unknown): string[] {
 }
 
 /**
- * Answer node that sends email responses (new messages or replies)
+ * Answer node that sends a new message or a reply, by email or as a text
  */
 export class AnswerProcessor extends BaseNodeProcessor {
   readonly type: WorkflowNodeType = WorkflowNodeType.ANSWER
 
   protected async executeNode(
+    node: WorkflowNode,
+    contextManager: ExecutionContextManager
+  ): Promise<Partial<NodeExecutionResult>> {
+    try {
+      const result = await this.composeAndSend(node, contextManager)
+      contextManager.setNodeVariable(node.nodeId, 'error', null)
+      return result
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : String(cause)
+      contextManager.setNodeVariable(node.nodeId, 'sent', false)
+      contextManager.setNodeVariable(node.nodeId, 'error', error)
+      // Without a wired fail branch the engine stops the run, as a throw would
+      return {
+        status: NodeRunningStatus.Failed,
+        error,
+        output: { sent: false, error },
+        outputHandle: 'fail',
+      }
+    }
+  }
+
+  private async composeAndSend(
     node: WorkflowNode,
     contextManager: ExecutionContextManager
   ): Promise<Partial<NodeExecutionResult>> {
@@ -124,6 +157,7 @@ export class AnswerProcessor extends BaseNodeProcessor {
     let resolvedTo: string[] = []
     let resolvedCc: string[] = []
     let resolvedBcc: string[] = []
+    let channel: SendChannel
 
     if (isReply) {
       // Resolve recordId — supports both new format ("thread:abc") and legacy resourceId
@@ -235,19 +269,26 @@ export class AnswerProcessor extends BaseNodeProcessor {
         }
       }
 
+      channel = await this.getChannel(integrationId, context.db)
+      const { isPhone, hasSubject, hasCc } = channel
+
       // Manually resolved fields override auto
       if (config.toIsAuto === false) {
         if (!config.to || config.to.length === 0) {
           throw new Error('At least one recipient is required')
         }
-        resolvedTo = await this.resolveEmailArray(config.to, config.toModes, contextManager)
+        resolvedTo = await this.resolveAddresses(config.to, config.toModes, contextManager, isPhone)
       }
 
-      if (config.ccIsAuto === false && config.cc) {
+      // Channels without Cc, Bcc or a subject ignore leftovers from an email setup
+      if (!hasSubject) resolvedSubject = ''
+      if (!hasCc) {
+        resolvedCc = []
+      } else if (config.ccIsAuto === false && config.cc) {
         resolvedCc = await this.resolveEmailArray(config.cc, config.ccModes, contextManager)
       }
 
-      if (config.bccIsAuto === false && config.bcc) {
+      if (hasCc && config.bccIsAuto === false && config.bcc) {
         resolvedBcc = await this.resolveEmailArray(config.bcc, config.bccModes, contextManager)
       }
     } else {
@@ -262,18 +303,24 @@ export class AnswerProcessor extends BaseNodeProcessor {
         throw new Error('At least one recipient is required')
       }
 
-      resolvedTo = await this.resolveEmailArray(config.to, config.toModes, contextManager)
-      resolvedCc = config.cc
-        ? await this.resolveEmailArray(config.cc, config.ccModes, contextManager)
-        : []
-      resolvedBcc = config.bcc
-        ? await this.resolveEmailArray(config.bcc, config.bccModes, contextManager)
-        : []
+      channel = await this.getChannel(integrationId, context.db)
+      const { isPhone, hasSubject, hasCc } = channel
+      resolvedTo = await this.resolveAddresses(config.to, config.toModes, contextManager, isPhone)
+      resolvedCc =
+        config.cc && hasCc
+          ? await this.resolveEmailArray(config.cc, config.ccModes, contextManager)
+          : []
+      resolvedBcc =
+        config.bcc && hasCc
+          ? await this.resolveEmailArray(config.bcc, config.bccModes, contextManager)
+          : []
 
-      if (!config.subject?.trim()) {
-        throw new Error('Subject is required for new messages')
+      if (hasSubject) {
+        if (!config.subject?.trim()) {
+          throw new Error('Subject is required for new messages')
+        }
+        resolvedSubject = await this.interpolateVariables(config.subject, contextManager)
       }
-      resolvedSubject = await this.interpolateVariables(config.subject, contextManager)
     }
 
     // Ensure we have at least one recipient
@@ -283,12 +330,20 @@ export class AnswerProcessor extends BaseNodeProcessor {
 
     // 4. Process recipients - convert email strings to ParticipantInput format
     //
-    // The id space follows the channel, not the field name, but the provider is
-    // not known here — `MessageSenderService.resolveRecipients` normalises the
-    // type for channels whose recipient model fixes it (Messenger, Instagram).
+    // Phone channels key people by number. `MessageSenderService.resolveRecipients`
+    // normalises the type for channels whose recipient model fixes it (Messenger, Instagram).
+    const identifierType = channel.isPhone ? IdentifierType.PHONE : IdentifierType.EMAIL
+    if (attachmentIds.length > 0 && !channel.hasAttachments) {
+      throw new Error('This channel cannot send attachments')
+    }
+    if (channel.maxLength && resolvedText.length > channel.maxLength) {
+      throw new Error(
+        `Message is too long: ${resolvedText.length} of ${channel.maxLength} characters`
+      )
+    }
     const toParticipants: ParticipantInput[] = resolvedTo.map((email) => ({
       identifier: email,
-      identifierType: IdentifierType.EMAIL,
+      identifierType,
       name: undefined,
     }))
 
@@ -296,7 +351,7 @@ export class AnswerProcessor extends BaseNodeProcessor {
       resolvedCc.length > 0
         ? resolvedCc.map((email) => ({
             identifier: email,
-            identifierType: IdentifierType.EMAIL,
+            identifierType,
             name: undefined,
           }))
         : undefined
@@ -305,7 +360,7 @@ export class AnswerProcessor extends BaseNodeProcessor {
       resolvedBcc.length > 0
         ? resolvedBcc.map((email) => ({
             identifier: email,
-            identifierType: IdentifierType.EMAIL,
+            identifierType,
             name: undefined,
           }))
         : undefined
@@ -353,15 +408,15 @@ export class AnswerProcessor extends BaseNodeProcessor {
           recipients: {
             to: resolvedTo.map((email) => ({
               identifier: email,
-              identifierType: IdentifierType.EMAIL,
+              identifierType,
             })),
             cc: resolvedCc.map((email) => ({
               identifier: email,
-              identifierType: IdentifierType.EMAIL,
+              identifierType,
             })),
             bcc: resolvedBcc.map((email) => ({
               identifier: email,
-              identifierType: IdentifierType.EMAIL,
+              identifierType,
             })),
           },
           attachments: await this.loadDraftAttachments(
@@ -522,6 +577,11 @@ export class AnswerProcessor extends BaseNodeProcessor {
 
       const result = await messageSender.sendMessage(sendInput)
 
+      // A refused message comes back as FAILED instead of an error
+      if (result.sendStatus === 'FAILED') {
+        throw new Error(result.error || 'The message could not be sent')
+      }
+
       contextManager.log('INFO', node.name, 'Message sent successfully', {
         messageId: result.id,
         threadId: result.threadId,
@@ -569,6 +629,45 @@ export class AnswerProcessor extends BaseNodeProcessor {
       })
       throw error
     }
+  }
+
+  /** What the sending channel supports. An unknown channel is treated as email. */
+  private async getChannel(integrationId: string, db: any): Promise<SendChannel> {
+    const rows = db
+      ? await db
+          .select({ provider: schema.Integration.provider })
+          .from(schema.Integration)
+          .where(eq(schema.Integration.id, integrationId))
+          .limit(1)
+      : []
+    const provider: string | undefined = rows?.[0]?.provider
+    const capabilities = provider ? getComposerCapabilities(provider) : undefined
+    return {
+      isPhone: identifierTypeForProvider(provider) === IdentifierType.PHONE,
+      hasSubject: capabilities?.subject ?? true,
+      hasCc: capabilities?.ccBcc ?? true,
+      hasAttachments: capabilities?.attachments ?? true,
+      maxLength: capabilities?.maxMessageLength,
+    }
+  }
+
+  /** Resolve the To list: E.164 numbers on a phone channel, email addresses otherwise. */
+  private async resolveAddresses(
+    values: string[],
+    modes: boolean[] | undefined,
+    contextManager: ExecutionContextManager,
+    isPhone: boolean
+  ): Promise<string[]> {
+    if (!isPhone) return this.resolveEmailArray(values, modes, contextManager)
+    const numbers: string[] = []
+    for (const value of values) {
+      if (!value) continue
+      const raw = await this.interpolateVariables(value, contextManager)
+      const number = formatPhoneNumber(raw)
+      if (!number) throw new Error(`Invalid phone number: ${raw || '(empty)'}`)
+      numbers.push(number)
+    }
+    return [...new Set(numbers)]
   }
 
   /**
@@ -934,7 +1033,14 @@ export class AnswerProcessor extends BaseNodeProcessor {
       if (!config.integrationId) {
         errors.push('Integration is required for new messages')
       }
-      if (!config.subject?.trim()) {
+      // Only some channels have a subject
+      if (
+        !config.subject?.trim() &&
+        !(
+          config.integrationId &&
+          !(await this.getChannel(config.integrationId, database)).hasSubject
+        )
+      ) {
         errors.push('Subject is required for new messages')
       }
       if (!config.to || config.to.length === 0) {

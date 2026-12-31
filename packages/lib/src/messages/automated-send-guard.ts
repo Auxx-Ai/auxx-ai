@@ -37,20 +37,24 @@ export type AutomatedSendLimitResult =
  */
 export async function checkAutomatedSendLimits(opts: {
   organizationId: string
+  /** Email address, or E.164 number when `channel` is `sms`. */
   recipientEmail: string
+  /** Texts have their own limits and count separately from emails. */
+  channel?: 'email' | 'sms'
 }): Promise<AutomatedSendLimitResult> {
-  const { organizationId, recipientEmail } = opts
+  const { organizationId, recipientEmail, channel = 'email' } = opts
+  const keyPrefix = channel === 'sms' ? 'ratelimit:autosend:sms' : 'ratelimit:autosend'
 
   const limits = await readOrganizationSettings(organizationId, [
-    'email.automation.maxPerRecipientPerHour',
-    'email.automation.maxPerOrgPer15Min',
+    `${channel}.automation.maxPerRecipientPerHour`,
+    `${channel}.automation.maxPerOrgPer15Min`,
   ] as const)
-  const recipientLimit = limits['email.automation.maxPerRecipientPerHour']
-  const orgLimit = limits['email.automation.maxPerOrgPer15Min']
+  const recipientLimit = limits[`${channel}.automation.maxPerRecipientPerHour`]
+  const orgLimit = limits[`${channel}.automation.maxPerOrgPer15Min`]
 
   if (recipientLimit > 0) {
     const recipient = await checkFixedWindowLimit({
-      key: `ratelimit:autosend:recipient:${organizationId}:${recipientEmail.toLowerCase()}`,
+      key: `${keyPrefix}:recipient:${organizationId}:${recipientEmail.toLowerCase()}`,
       limit: recipientLimit,
       windowMs: RECIPIENT_WINDOW_MS,
     })
@@ -73,7 +77,7 @@ export async function checkAutomatedSendLimits(opts: {
 
   if (orgLimit > 0) {
     const org = await checkFixedWindowLimit({
-      key: `ratelimit:autosend:org:${organizationId}`,
+      key: `${keyPrefix}:org:${organizationId}`,
       limit: orgLimit,
       windowMs: ORG_WINDOW_MS,
     })
@@ -105,8 +109,10 @@ export async function checkAutomatedSendLimits(opts: {
 export async function notifyAdminsOfSendBreakerTrip(opts: {
   organizationId: string
   limit: number
+  channel?: 'email' | 'sms'
 }): Promise<void> {
-  const { organizationId, limit } = opts
+  const { organizationId, limit, channel = 'email' } = opts
+  const noun = channel === 'sms' ? 'text' : 'email'
   try {
     // Lazy imports: notification-service pulls the realtime barrel (vi.mock breaks on it).
     const [{ getCachedMembers }, { NotificationService }] = await Promise.all([
@@ -127,7 +133,7 @@ export async function notifyAdminsOfSendBreakerTrip(opts: {
           targetIds: { path: '/app/settings/general' },
           organizationId,
           message:
-            `Automated email sending paused: more than ${limit} automated emails were sent ` +
+            `Automated ${noun} sending paused: more than ${limit} automated ${noun}s were sent ` +
             'in 15 minutes, which usually means a workflow or sequence is misbehaving. ' +
             'Automated sends are blocked until the rate drops.',
           metadata: { kind: 'SYSTEM_MESSAGE', type: 'AUTOMATED_SEND_BREAKER' },

@@ -188,9 +188,11 @@ describe('AnswerProcessor hard-tier machine-mail refusal backstop', () => {
         metadata: { machineMail: { tier: 'hard', reason: 'delivery-status' } },
       },
     })
-    await expect(
-      (processor as any).executeNode(replyNode(), makeContextManager(db))
-    ).rejects.toThrow(/Refusing to auto-reply to machine-generated mail \(delivery-status\)/)
+    const result = await (processor as any).executeNode(replyNode(), makeContextManager(db))
+    expect(result.status).toBe('failed')
+    expect(result.error).toMatch(
+      /Refusing to auto-reply to machine-generated mail \(delivery-status\)/
+    )
   })
 
   it('refuses on the manual-To path too', async () => {
@@ -202,9 +204,9 @@ describe('AnswerProcessor hard-tier machine-mail refusal backstop', () => {
       },
     })
     const node = replyNode({ toIsAuto: false, to: ['someone@acme.com'], toModes: [true] })
-    await expect((processor as any).executeNode(node, makeContextManager(db))).rejects.toThrow(
-      /bounces\/NDRs must not be answered/
-    )
+    const result = await (processor as any).executeNode(node, makeContextManager(db))
+    expect(result.status).toBe('failed')
+    expect(result.error).toMatch(/bounces\/NDRs must not be answered/)
   })
 
   it('does NOT refuse on soft-tier machine mail', async () => {

@@ -57,8 +57,8 @@ export const BUILDER_RENDERED_HANDLES: Record<string, RenderedHandles> = {
   // in plan 21 step 4.
   [NodeType.AI]: { sources: ['source', 'fail'], targets: ['target'] },
 
-  // nodes/core/answer/node.tsx:13 (source), :12 (target)
-  [NodeType.ANSWER]: { sources: ['source'], targets: ['target'] },
+  // nodes/core/answer/node.tsx (source), (fail — rendered when `hasFailBranch`), (target)
+  [NodeType.ANSWER]: { sources: ['source', 'fail'], targets: ['target'] },
 
   // nodes/core/chunker/node.tsx (source), (fail — rendered when
   // `hasFailBranch`), :41 (target)

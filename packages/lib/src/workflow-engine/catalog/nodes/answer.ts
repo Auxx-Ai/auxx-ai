@@ -2,8 +2,14 @@
 
 import { z } from 'zod'
 import { BaseType } from '../../core/types'
+import { ErrorStrategy, errorHandlingBranches, errorStrategySchema } from '../error-handling'
 import { type BaseNodeData, baseNodeDataSchema } from '../node-base'
-import { NodeCategory, type NodeManifest, type NodeValidationResult } from '../types'
+import {
+  type NodeBranch,
+  NodeCategory,
+  type NodeManifest,
+  type NodeValidationResult,
+} from '../types'
 import { createUnifiedOutputVariable } from '../variable-conversion'
 import { extractVarIdsFromString } from '../variable-inference'
 
@@ -52,6 +58,8 @@ export interface AnswerNodeData extends BaseNodeData {
   // live = always send, dry_run = never send, draft = save as thread draft
   test_behavior?: 'default' | 'live' | 'dry_run' | 'draft'
   fieldModes?: Record<string, boolean> // Track constant/variable mode per field
+  /** Absent on older nodes, which then render no fail branch. */
+  error_strategy?: ErrorStrategy
 }
 
 /**
@@ -83,6 +91,7 @@ export const answerNodeDataSchema = baseNodeDataSchema.extend({
   saveAsDraft: z.boolean().optional(),
   test_behavior: z.enum(['default', 'live', 'dry_run', 'draft']).optional(),
   fieldModes: z.record(z.string(), z.boolean()).optional(),
+  error_strategy: errorStrategySchema.optional(),
 })
 
 /**
@@ -239,6 +248,12 @@ const getAnswerOutputVariables = (_data: AnswerNodeData, nodeId: string): any[] 
       type: BaseType.STRING,
       description: 'Draft ID (empty if sent directly)',
     }),
+    createUnifiedOutputVariable({
+      nodeId,
+      path: 'error',
+      type: BaseType.STRING,
+      description: 'Why the message could not be sent',
+    }),
   ]
 }
 
@@ -248,8 +263,8 @@ const getAnswerOutputVariables = (_data: AnswerNodeData, nodeId: string): any[] 
 export const answerManifest: NodeManifest<AnswerNodeData> = {
   id: 'answer',
   category: NodeCategory.ACTION,
-  displayName: 'Send Answer',
-  description: 'Send reply to customer email',
+  displayName: 'Send Message',
+  description: 'Send an email, text or chat message, new or as a reply',
   icon: 'send',
   color: '#10b981', // ACTION category color
   defaultData: () => ({
@@ -272,6 +287,11 @@ export const answerManifest: NodeManifest<AnswerNodeData> = {
     attachmentFilesModes: [],
     saveAsDraft: false,
     test_behavior: 'default',
+    error_strategy: ErrorStrategy.fail,
+    _targetBranches: [
+      { id: 'source', name: '', type: 'default' },
+      { id: 'fail', name: 'Fail', type: 'fail' },
+    ],
   }),
   configSchema: answerNodeDataSchema as unknown as z.ZodType<AnswerNodeData>,
   validate: validateAnswerConfig,
@@ -279,6 +299,17 @@ export const answerManifest: NodeManifest<AnswerNodeData> = {
   resolveOutputs: getAnswerOutputVariables,
   connection: {
     canRunSingle: true,
+    branches: (config): NodeBranch[] => [
+      { id: 'source', name: '', kind: 'default' },
+      ...errorHandlingBranches(config),
+    ],
+  },
+  errorHandling: {
+    // `fail` only: a message that was not sent cannot be substituted
+    strategies: [ErrorStrategy.fail],
+    defaultStrategy: ErrorStrategy.fail,
+    failOutputs: ['sent', 'error'],
+    failureOnlyOutputs: ['error'],
   },
   agent: {
     authorable: true,
@@ -286,8 +317,10 @@ export const answerManifest: NodeManifest<AnswerNodeData> = {
       "`messageType: 'reply'` needs `recordId` (a thread/message ref, usually a bare variable path " +
       "like `trigger-1.thread`); 'new' needs `integrationId` plus explicit `to`. Recipients/subject " +
       'auto-resolve from the thread while the `*IsAuto` flags stay true — only set them false to ' +
-      'override. `text` is the message body and may contain {{…}} refs. `test_behavior` defaults to ' +
-      'dry-run during builder test runs.',
+      'override. On an SMS channel `to` holds phone numbers and subject, cc, bcc and attachments ' +
+      'are not sent. `text` is the message body and may contain {{…}} refs. `test_behavior` defaults to ' +
+      "dry-run during builder test runs. `error_strategy: 'fail'` exposes a wirable 'fail' branch " +
+      'that carries `error`; leave it unwired to stop the run when a message cannot be sent.',
     examples: [
       {
         description: 'Reply on the triggering thread with an AI draft',

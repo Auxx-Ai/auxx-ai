@@ -326,6 +326,23 @@ export const SETTINGS_CATALOG = {
       'Circuit breaker: max automated emails across the organization per 15 minutes ' +
       '(0 disables). Tripping it blocks automated sends and notifies admins.',
   },
+  // The same two limits for texts, counted separately from emails.
+  'sms.automation.maxPerRecipientPerHour': {
+    scope: 'COMMUNICATION',
+    access: 'org',
+    fieldType: 'NUMBER',
+    defaultValue: 2,
+    description: 'Max automated texts to a single phone number per hour (0 disables).',
+  },
+  'sms.automation.maxPerOrgPer15Min': {
+    scope: 'COMMUNICATION',
+    access: 'org',
+    fieldType: 'NUMBER',
+    defaultValue: 30,
+    description:
+      'Circuit breaker: max automated texts across the organization per 15 minutes ' +
+      '(0 disables). Tripping it blocks automated texts and notifies admins.',
+  },
   // Post-connect retroactive prompt (mail-filters plan §7 / D18). A freshly
   // connected mailbox backfills with filters off, so once the sync completes we
   // ASK whether to apply them — never do it automatically. This records the
