@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.250](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.249...auxx-v0.1.250) (2026-12-31)
+
+
+### Features
+
+* **workflows:** send texts from the Send Message step ([#2491](https://github.com/Auxx-Ai/auxx-ai/issues/2491)) ([95fb249](https://github.com/Auxx-Ai/auxx-ai/commit/95fb249c40fdb041047e910c11a406554c827235))
+
 ## [0.1.249](https://github.com/Auxx-Ai/auxx-ai/compare/auxx-v0.1.248...auxx-v0.1.249) (2026-12-30)
 
 
